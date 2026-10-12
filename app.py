@@ -318,7 +318,7 @@ def play_voice(text, message_index):
             "voice_id": voice_id,
             "speed": 0.97,    # 【核心修改】语速从 1.0 降到 0.9，让她慢条斯理，显得更温柔
             "vol": 1.0,
-            "pitch": 0,     # 【核心修改】音调从 0 降到 -1，这样声音就不会很尖，会变得软糯
+            "pitch": -1,     # 【核心修改】音调从 0 降到 -1，这样声音就不会很尖，会变得软糯
             "emotion": "happy" # 【新增】要求她情绪开心（如果 MiniMax 模型支持的话，如果不支持也不会报错）
         },
         "audio_setting": {"sample_rate": 32000, "bitrate": 128000, "format": "mp3"}
@@ -346,13 +346,12 @@ def play_voice(text, message_index):
 def save_memory(messages):
     if IS_CLOUD:
         return
-    # 转换成 JSON 能存的形式（过滤掉 audio 的二进制数据）
+    
+    # 转换格式，剔除音频数据，防止 JSON 报错
     safe_messages = []
     for msg in messages:
         safe_msg = {"role": msg["role"], "content": msg["content"]}
-        # 音频不存文件，只存一个标记
-        if msg.get("audio"):
-            safe_msg["audio"] = "cached" 
+        # 不要存 audio 字段（不管是路径还是 bytes 都不存）
         safe_messages.append(safe_msg)
         
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
@@ -369,12 +368,11 @@ for idx, message in enumerate(st.session_state.messages):
         
         # 只有昔涟的回复才显示音频或按钮
         if message["role"] == "assistant":
-            # 判断之前是否已经生成过音频
-            if message.get("audio"):
-                # 如果已经有音频数据了，直接播放
+            # 判断是否有真实的音频数据，且绝对不是那个占位的 "cached"
+            if message.get("audio") and message["audio"] != "cached":
                 st.audio(message["audio"], format="audio/mp3")
             else:
-                # 如果没有，显示按钮
+                # 如果被标记为 cached 或者根本没音频，就显示按钮
                 if st.button("🎵", key=f"tts_btn_{idx}", help="让小涟念给你听吧~"):
                     with st.spinner("生成声音..."):
                         audio_bytes = play_voice(message["content"], idx)
