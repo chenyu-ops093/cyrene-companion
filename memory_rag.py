@@ -2,7 +2,26 @@ import chromadb
 from chromadb.config import Settings
 import json
 import os
-
+from openai import OpenAI
+client = OpenAI(
+    api_key=os.getenv("OPENAI_API_KEY") or os.getenv("MINIMAX_API_KEY"),
+    base_url=os.getenv("OPENAI_BASE_URL", "https://api.minimaxi.com/v1")
+)
+def _expand_query(query):
+    """用大模型把用户的问题扩展成关键词，用于精准检索"""
+    prompt = f"""请将以下用户的问题，提取出3-5个用于数据库检索的关键词，只输出关键词，用空格隔开，不要有任何多余的文字。
+用户问题：{query}"""
+    try:
+        resp = client.chat.completions.create(
+            model=os.getenv("MODEL", "MiniMax-M3"),
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            timeout=10
+        )
+        return resp.choices[0].message.content.strip()
+    except Exception as e:
+        print(f"查询扩展失败: {e}")
+        return query # 失败就返回原句
 class MemoryRAG:
     def __init__(self):
         # 数据库存到本地这个文件夹里
@@ -47,21 +66,25 @@ class MemoryRAG:
         for doc in results["documents"][0]:
             lore_str += f"{doc}\n---\n"
         return lore_str
-    def search_memory(self, query, n_results=3):
-        """根据问题，去图书馆找相关的 3 页书"""
-        # 如果图书馆是空的，直接返回空
+    
+       
+    def search_memory(self, query, n_results=5):
+        """根据问题，去图书馆找相关的记忆（带智能查询扩展）"""
         if self.collection.count() == 0:
             return ""
-            
+        
+        # 【核心修改】先扩展关键词，再去搜索！
+        expanded_query = _expand_query(query)
+        print(f"🔍 检索原句: {query} | 扩展后: {expanded_query}")
+        
         results = self.collection.query(
-            query_texts=[query],
+            query_texts=[expanded_query], # 用扩展后的关键词去搜
             n_results=n_results
         )
         
         if not results["documents"] or not results["documents"][0]:
             return ""
             
-        # 把找到的记忆拼成一段文字
         memory_str = "\n【与伙伴的记忆碎片】\n"
         for doc in results["documents"][0]:
             memory_str += f"{doc}\n---\n"
