@@ -350,7 +350,7 @@ def react(task, history=[], max_steps=8):
             # --------------------------------------
             
             # 拿到工具结果后，立刻跳出循环！
-            break 
+            continue
             
         # 如果她决定直接结束（比如日常聊天）
         elif decision.get("type") == "final":
