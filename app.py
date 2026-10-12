@@ -4,12 +4,13 @@ import os
 IS_CLOUD = "mount/src" in os.getcwd() or "streamlit" in os.getenv("HOSTNAME", "").lower()
 # ================= 简单密码锁 =================
 # 你可以随时改这个密码，改完重启即可
-SECRET_PASSWORD = "xilian1112" 
+SECRET_PASSWORD = "xilian1112"
 
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
-if not st.session_state.authenticated:
+# 【核心修改】只有在云端，并且未验证时，才展示密码锁
+if IS_CLOUD and not st.session_state.authenticated:
     st.markdown("<h2 style='text-align:center; color:#ff6b81;'>🌸 昔涟</h2>", unsafe_allow_html=True)
     password = st.text_input("请输入访问密码（非请勿入）：", type="password")
     if st.button("进入", use_container_width=True):
@@ -17,7 +18,7 @@ if not st.session_state.authenticated:
             st.session_state.authenticated = True
             st.rerun()
         else:
-            st.error("密码不对哦♪")
+            st.error("密码不对哦，人家不给你进♪")
     st.stop()
 # =============================================
 import streamlit as st
@@ -399,11 +400,11 @@ if prompt := st.chat_input("Cyrene is looking forward to chatting with you"):
             history = st.session_state.messages[-4:-1]
             result = react(prompt, history=history)
             
-            # 流式输出文字（只写一次）
             answer = st.write_stream(result["answer_stream"])
             
-            # 把这一轮对话存进 RAG 图书馆（保持长期记忆）
-            rag.add_memory(prompt, answer)
+            # 【核心修改】加上测试隔离，测试时不污染真实记忆库
+            if os.getenv("IS_TEST") != "true":
+                rag.add_memory(prompt, answer)
             
             # 保存她的回复，音频路径先设为 None
             st.session_state.messages.append({"role": "assistant", "content": answer, "audio": None})

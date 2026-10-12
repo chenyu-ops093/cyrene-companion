@@ -1,7 +1,8 @@
+import os
+os.environ["IS_TEST"] = "true"
 import json
 import time
 from simple_agent.agent import react
-
 def run_all_evals():
     with open("eval_cases.json", "r", encoding="utf-8") as f:
         cases = json.load(f)

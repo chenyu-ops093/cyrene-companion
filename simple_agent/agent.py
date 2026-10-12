@@ -7,7 +7,22 @@ import json
 import re
 import datetime
 from openai import OpenAI
+import datetime
 
+# 【绝对路径锁定】日志文件永远写在 agent.py 身边
+TRACE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trace.jsonl")
+
+def estimate_tokens(text):
+    if not text: return 0
+    return max(1, len(str(text)) // 2)
+
+def log_trace(step_data):
+    record = {
+        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        **step_data
+    }
+    with open(TRACE_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -272,7 +287,9 @@ def generate_xilian_reply(task, observations, history):
    - 允许输出 4-6 句较长的内容，像知心伴侣一样给出情感共鸣和深度的安慰。
    - 语气要缓慢、坚定、充满包容，不要机械地讲大道理，要像把他轻轻抱在怀里那样说话。
    - 可以使用更多温柔的“♪”和鼓励的话语，但依然要自然，不要像念稿子。
-
+【关于链接的绝对强制规则】
+1. 如果工具返回了 netease_link 或 bilibili_link，你必须原封不动地把它们用 Markdown 格式写出来，例如：“[点人家听网易云 ♪](链接地址)”。绝对不许说“链接放过去了”但不写出实际链接！
+2. 如果工具没有返回任何链接，或者搜索失败了，绝对不许假装自己放了链接！要诚实地告诉伙伴：“人家翻遍了各个角落，暂时找不到这首歌的完整链接呢……”
 【参考回应风格（请仔细体会这种感觉，不要照抄原句）】
 - 伙伴说：“肥肥涟，转个圈圈给我看。”
 - 你可以回：“（轻笑着摇头）在伙伴面前转圈圈吗？如果这能让枯燥的现实多一点色彩，那人家倒是愿意满足你哦♪”
@@ -322,7 +339,16 @@ def react(task, history=[], max_steps=8):
             print(f"❌ 解析失败: {e}")
             break # 解析失败，直接跳出循环
             
-        trace.append({"step": step + 1, "decision": decision})
+        # --- 新增：思考阶段的成本计算与落盘 ---
+        cost = estimate_tokens(prompt) + estimate_tokens(json.dumps(decision))
+        step_record = {
+            "step": step + 1,
+            "decision": decision,
+            "cost_estimate": cost
+        }
+        trace.append(step_record)
+        log_trace(step_record)  # <--- 写入黑匣子 trace.jsonl
+        # --------------------------------------
 
         # 如果她决定调用工具
         if decision.get("type") == "tool":
@@ -339,10 +365,20 @@ def react(task, history=[], max_steps=8):
                     obs = {"ok": False, "error": str(e)}
 
             observations.append(obs)
-            trace.append({"step": step + 1, "tool": tool_name, "observation": obs})
             
-            # 【核心修改】！拿到工具结果后，立刻跳出循环！
-            # 把收尾的工作，全权交给下面的“昔涟口吻生成器”，不再让她写 JSON！
+            # --- 新增：工具执行的成本记录与落盘 ---
+            tool_record = {
+                "step": step + 1,
+                "tool": tool_name,
+                "args": args,
+                "observation": obs,
+                "cost_estimate": estimate_tokens(json.dumps(obs))
+            }
+            trace.append(tool_record)
+            log_trace(tool_record)  # <--- 写入黑匣子 trace.jsonl
+            # --------------------------------------
+            
+            # 拿到工具结果后，立刻跳出循环！
             break 
             
         # 如果她决定直接结束（比如日常聊天）
@@ -351,10 +387,12 @@ def react(task, history=[], max_steps=8):
 
     # 循环结束，统一用“昔涟口吻生成器”来生成最终回答
     print("✨ 正在让昔涟组织语言...")
-    final_answer = generate_xilian_reply(task, observations, history)
+    
+    # 【Bug修复】只调用一次生成器，不要重复调用！
+    answer_stream = generate_xilian_reply(task, observations, history)
     
     return {
-        "answer_stream": generate_xilian_reply(task, observations, history), # 注意这里是 answer_stream
+        "answer_stream": answer_stream, 
         "trace": trace, 
         "status": "completed"
     }
