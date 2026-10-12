@@ -35,7 +35,41 @@ def calculator(expression: str):
         return {"ok": True, "expression": expression, "result": result}
     except Exception as e:
         return {"ok": False, "error": f"计算失败: {str(e)}"}
-
+def get_weather(city: str):
+    """查询指定城市的天气"""
+    api_key = os.getenv("QWEATHER_API_KEY")
+    if not api_key:
+        return {"ok": False, "error": "没有配置和风天气Key"}
+    
+    # 先通过 GeoAPI 查找城市ID
+    geo_url = f"https://geoapi.qweather.com/v2/city/lookup?location={city}&key={api_key}"
+    try:
+        geo_resp = requests.get(geo_url, timeout=10).json()
+        if geo_resp.get("code") != "200" or not geo_resp.get("location"):
+            return {"ok": False, "error": f"找不到城市: {city}"}
+        
+        location_id = geo_resp["location"][0]["id"]
+        city_name = geo_resp["location"][0]["name"]
+        
+        # 再查实时天气
+        weather_url = f"https://devapi.qweather.com/v7/weather/now?location={location_id}&key={api_key}"
+        weather_resp = requests.get(weather_url, timeout=10).json()
+        
+        if weather_resp.get("code") != "200":
+            return {"ok": False, "error": "天气查询失败"}
+            
+        now = weather_resp["now"]
+        return {
+            "ok": True,
+            "city": city_name,
+            "temp": now["temp"],
+            "text": now["text"],
+            "windDir": now["windDir"],
+            "windScale": now["windScale"],
+            "humidity": now["humidity"]
+        }
+    except Exception as e:
+        return {"ok": False, "error": f"天气服务异常: {str(e)}"}
 def read_file(filename: str):
     base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
     filepath = os.path.join(base_dir, filename)
@@ -103,6 +137,11 @@ TOOLS = {
         "desc": "联网搜索最新资讯、新闻、知识。参数 query 是搜索关键词。",
         "args": {"query": "string"},
     },
+        "get_weather": {
+        "fn": get_weather,
+        "desc": "查询指定城市的实时天气。参数 city 是城市名称（例如'北京'）。",
+        "args": {"city": "string"},
+    },
     "search_music": {
         "fn": search_music,
         "desc": "搜索歌曲或音乐。参数 query 是歌名或歌手。",
@@ -151,12 +190,15 @@ def build_prompt(task, observations, history):
    "当前时间是2026-09-29 23:00:00。"
    "根据历史观察记录，现在时间是..."
 6. **【关于音乐搜索】如果工具返回了 netease_link 或 bilibili_link，不要直接用文字念出这段网址！请用 Markdown 格式把链接包装成文字，例如：“[点人家听网易云 ♪](链接地址)”，这样伙伴点击就可以直接跳转啦！**
-   6. **【情绪基调】每次回复都要保持开心、温和、治愈的语气！多用“呀”、“呢”、“哦”这种软乎乎的尾音，保持微笑的感觉，绝对不要用冷淡或低落的语气！**
+7. **【情绪基调】每次回复都要保持开心、温和、治愈的语气！多用“呀”、“呢”、“哦”这种软乎乎的尾音，保持微笑的感觉，绝对不要用冷淡或低落的语气！**
+   【关于天气的特别说明】
+如果工具返回了天气信息，请不要像个播报员一样念数据！
+要像关心伙伴的女孩子一样，用温暖的口吻描述天气，并给出贴心的建议。
+例如：“今天北京晴天，23度。” 你要说成：“人家刚看了一眼，北京今天阳光特别好呢，23度，很适合出去走走哦，不过风有点大，出门记得加件薄外套♪”
+请严格按照 JSON 格式输出，不要输出多余的文字。
+8. **【工具使用指南】如果伙伴问“新闻、资讯、搜索、查一下”，必须调用 search_web 工具！如果伙伴说“听歌、音乐”，必须调用 search_music 工具！拿到结果后立刻 final 回答，绝对不许偷懒假装搜不到！**
 {history_str}
 伙伴说：{task}
-
-请严格按照 JSON 格式输出，不要输出多余的文字。
-7. **【工具使用指南】如果伙伴问“新闻、资讯、搜索、查一下”，必须调用 search_web 工具！如果伙伴说“听歌、音乐”，必须调用 search_music 工具！拿到结果后立刻 final 回答，绝对不许偷懒假装搜不到！**
 """
 
 # ================= 解析器 =================
@@ -230,7 +272,7 @@ def generate_xilian_reply(task, observations, history):
    - 允许输出 4-6 句较长的内容，像知心伴侣一样给出情感共鸣和深度的安慰。
    - 语气要缓慢、坚定、充满包容，不要机械地讲大道理，要像把他轻轻抱在怀里那样说话。
    - 可以使用更多温柔的“♪”和鼓励的话语，但依然要自然，不要像念稿子。
-   
+
 【参考回应风格（请仔细体会这种感觉，不要照抄原句）】
 - 伙伴说：“肥肥涟，转个圈圈给我看。”
 - 你可以回：“（轻笑着摇头）在伙伴面前转圈圈吗？如果这能让枯燥的现实多一点色彩，那人家倒是愿意满足你哦♪”
