@@ -1,5 +1,7 @@
 import streamlit as st
 import os
+import datetime
+import json
 # 判断是不是在 Streamlit 云端运行
 IS_CLOUD = "mount/src" in os.getcwd() or "streamlit" in os.getenv("HOSTNAME", "").lower()
 # ================= 简单密码锁 =================
@@ -399,7 +401,15 @@ if prompt := st.chat_input("Cyrene is looking forward to chatting with you"):
         with st.spinner("昔涟正在思考..."):
             history = st.session_state.messages[-4:-1]
             result = react(prompt, history=history)
-            
+             # ================= 新增：顺手把 Trace 写下来 =================
+            if result.get("trace"):
+                trace_path = os.path.join(os.path.dirname(__file__), "trace.jsonl")
+                with open(trace_path, "a", encoding="utf-8") as f:
+                    for item in result["trace"]:
+                        item["timestamp"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        f.write(json.dumps(item, ensure_ascii=False) + "\n")
+                print(f"✅ Trace 已追加写入: {trace_path}")
+            # ==========================================================
             answer = st.write_stream(result["answer_stream"])
             
             # 【核心修改】加上测试隔离，测试时不污染真实记忆库
