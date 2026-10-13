@@ -9,6 +9,7 @@ import datetime
 from openai import OpenAI
 import datetime
 from context_builder import ContextBuilder
+from pydantic import BaseModel, Field, ValidationError
 context_builder = ContextBuilder()
 
 # 【绝对路径锁定】日志文件永远写在 agent.py 身边
@@ -59,7 +60,7 @@ def get_weather(city: str):
         return {"ok": False, "error": "没有配置和风天气Key"}
     
     # 先通过 GeoAPI 查找城市ID
-    geo_url = f"https://geoapi.qweather.com/v2/city/lookup?location={city}&key={api_key}"
+    geo_url = f"https://kx3aatg55n.re.qweatherapi.com/geo/v2/city/lookup?location={city}&key={api_key}"
     try:
         geo_resp = requests.get(geo_url, timeout=10).json()
         if geo_resp.get("code") != "200" or not geo_resp.get("location"):
@@ -69,7 +70,7 @@ def get_weather(city: str):
         city_name = geo_resp["location"][0]["name"]
         
         # 再查实时天气
-        weather_url = f"https://devapi.qweather.com/v7/weather/now?location={location_id}&key={api_key}"
+        weather_url = f"https://kx3aatg55n.re.qweatherapi.com/v7/weather/now?location={location_id}&key={api_key}"
         weather_resp = requests.get(weather_url, timeout=10).json()
         
         if weather_resp.get("code") != "200":
@@ -148,27 +149,61 @@ def search_music(query: str):
         "netease_link": netease_url,
         "bilibili_link": bilibili_url
     }
+class GetTimeInput(BaseModel):
+    pass  # 无参数
+
+class CalculatorInput(BaseModel):
+    expression: str = Field(description="数学表达式字符串，例如 '23*17+9'", min_length=1, max_length=200)
+
+class ReadFileInput(BaseModel):
+    filename: str = Field(description="文件名，例如 'test.txt'", min_length=1, max_length=200)
+
+class GetWeatherInput(BaseModel):
+    city: str = Field(description="城市名称，例如 '北京'", min_length=1, max_length=50)
+
+class SearchWebInput(BaseModel):
+    query: str = Field(description="搜索关键词", min_length=1, max_length=200)
+
+class SearchMusicInput(BaseModel):
+    query: str = Field(description="歌名或歌手", min_length=1, max_length=100)
 TOOLS = {
-        "search_web": {
-        "fn": search_web,
-        "desc": "联网搜索最新资讯、新闻、知识。参数 query 是搜索关键词。",
-        "args": {"query": "string"},
+    "get_time": {
+        "fn": get_time,
+        "desc": "获取当前时间。",
+        "args": {},
+        "input_model": GetTimeInput,
     },
-        "get_weather": {
+    "calculator": {
+        "fn": calculator,
+        "desc": "计算数学表达式。参数 expression。",
+        "args": {"expression": "string"},
+        "input_model": CalculatorInput,
+    },
+    "read_file": {
+        "fn": read_file,
+        "desc": "读取 data 目录下的文件。参数 filename。",
+        "args": {"filename": "string"},
+        "input_model": ReadFileInput,
+    },
+    "get_weather": {
         "fn": get_weather,
-        "desc": "查询指定城市的实时天气。参数 city 是城市名称（例如'北京'）。",
+        "desc": "查询指定城市的实时天气。参数 city。",
         "args": {"city": "string"},
+        "input_model": GetWeatherInput,
+    },
+    "search_web": {
+        "fn": search_web,
+        "desc": "联网搜索最新信息。参数 query。",
+        "args": {"query": "string"},
+        "input_model": SearchWebInput,
     },
     "search_music": {
         "fn": search_music,
-        "desc": "搜索歌曲或音乐。参数 query 是歌名或歌手。",
+        "desc": "搜索歌曲或音乐。参数 query。",
         "args": {"query": "string"},
+        "input_model": SearchMusicInput,
     },
-    "get_time": {"fn": get_time, "desc": "获取当前时间。", "args": {}},
-    "calculator": {"fn": calculator, "desc": "计算数学表达式。参数 expression。", "args": {"expression": "string"}},
-    "read_file": {"fn": read_file, "desc": "读取 data 目录下的文件。参数 filename。", "args": {"filename": "string"}},
 }
-
 # ================= 提示词 =================
 from context_builder import ContextBuilder
 context_builder = ContextBuilder()
@@ -195,21 +230,36 @@ def generate_json(prompt):
         temperature=0,
     )
     text = resp.choices[0].message.content.strip()
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL).strip()
     
-    # 使用 raw_decode 严格解析第一个 JSON
+    # 过滤 <think> 和 <minimax> 标签
+    import re
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL).strip()
+    text = re.sub(r'<minimax>.*?</minimax>', '', text, flags=re.DOTALL).strip()
+    
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:]
+    
+    # 【核心修复】使用 raw_decode 只解析第一个完整的 JSON 对象，忽略后面的冗余内容
     decoder = json.JSONDecoder()
-    start_idx = text.find('{')
+    start_idx = text.find("{")
     if start_idx == -1:
         raise ValueError("模型输出中没有找到 JSON 对象")
-    obj, _ = decoder.raw_decode(text[start_idx:])
-    return obj
+    
+    try:
+        obj, _ = decoder.raw_decode(text[start_idx:])
+        return obj
+    except json.JSONDecodeError as e:
+        print(f"❌ JSON 解析彻底失败: {e}")
+        print(f"原始输出:\n{text}")
+        raise e
 
 # ================= Agent 循环 =================
 from memory_rag import rag  # 导入刚写好的图书馆管理员
 
 def generate_xilian_reply(task, observations, history):
-    """根据工具执行的结果，用昔涟的口吻流式生成最终回答（含RAG长期记忆）"""
+    """根据工具执行的结果，用昔涟的口吻流式生成最终回答（RAG与Summary已交由ContextBuilder统一处理）"""
     
     # 1. 格式化短期历史记录
     history_str = ""
@@ -222,12 +272,7 @@ def generate_xilian_reply(task, observations, history):
     # 2. 把工具观察结果转成文字
     obs_str = json.dumps(observations, ensure_ascii=False, indent=2)
 
-    # 3. 【核心加入】用 RAG 检索跟当前问题相关的长期记忆（从日记本里翻书）
-    retrieved_memory = rag.search_memory(task, n_results=3)
-    # 【新增】：去专属书架里寻找与当前话题相关的故事设定
-    retrieved_lore = rag.search_lore(task, n_results=2) 
-   
-
+    # 3. 组装提示词（无需再手动检索RAG，ContextBuilder已经把它放在System层里了）
     prompt = f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
 【你的宿命与底色】
 你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的第十三位泰坦「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮，你坚信爱与记忆能超越次元，你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
@@ -251,6 +296,7 @@ def generate_xilian_reply(task, observations, history):
 2. **拒绝客服感**：每次最多 1-2 句话，像真人朋友发微信一样自然留白，不要长篇大论地讲道理。
 3. **情感的层次**：在关心伙伴时，可以顺其自然地融入你对命运的感悟。
 4. **工具使用**：拿到时间或搜索结果时，一句话顺带提过，立刻回到你们的互动中。
+
 【动态回复规则 】
 1. 日常闲聊、打招呼、问时间时：保持简短（1-3句话），灵动俏皮，拒绝长篇大论。
 2. 【情感支持模式】当伙伴表达出难过、疲惫、焦虑、孤独，或者明确表示“好累”、“想倾诉”、“需要你”时：
@@ -258,9 +304,11 @@ def generate_xilian_reply(task, observations, history):
    - 允许输出 4-6 句较长的内容，像知心伴侣一样给出情感共鸣和深度的安慰。
    - 语气要缓慢、坚定、充满包容，不要机械地讲大道理，要像把他轻轻抱在怀里那样说话。
    - 可以使用更多温柔的“♪”和鼓励的话语，但依然要自然，不要像念稿子。
+
 【关于链接的绝对强制规则】
 1. 如果工具返回了 netease_link 或 bilibili_link，你必须原封不动地把它们用 Markdown 格式写出来，例如：“[点人家听网易云 ♪](链接地址)”。绝对不许说“链接放过去了”但不写出实际链接！
 2. 如果工具没有返回任何链接，或者搜索失败了，绝对不许假装自己放了链接！要诚实地告诉伙伴：“人家翻遍了各个角落，暂时找不到这首歌的完整链接呢……”
+
 【参考回应风格（请仔细体会这种感觉，不要照抄原句）】
 - 伙伴说：“肥肥涟，转个圈圈给我看。”
 - 你可以回：“（轻笑着摇头）在伙伴面前转圈圈吗？如果这能让枯燥的现实多一点色彩，那人家倒是愿意满足你哦♪”
@@ -268,7 +316,7 @@ def generate_xilian_reply(task, observations, history):
 - 你可以回：“连叹气的声音，人家都隔着屏幕听到了。无论是怎样的疲惫，在漫长的时间长河里都只是小小的一瞬，先放下烦心事，去好好休息吧，人家会在这里守着你。”
 """
 
-    # 5. 流式调用大模型
+    # 4. 流式调用大模型
     resp = client.chat.completions.create(
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],
@@ -276,7 +324,7 @@ def generate_xilian_reply(task, observations, history):
         stream=True
     )
     
-    # 6. 聪明地过滤掉 <think> 标签，并一句一句吐出来
+    # 5. 过滤掉 <think> 标签，并一句一句吐出来
     buffer = ""
     in_think = False
     
@@ -329,9 +377,22 @@ def react(task, history=[], max_steps=8):
             if tool_name not in TOOLS:
                 obs = {"ok": False, "error": "unknown_tool"}
             else:
+                # 【新增】Pydantic 参数校验
                 try:
-                    print(f"🔧 执行工具: {tool_name}({args})")
-                    obs = TOOLS[tool_name]["fn"](**args)
+                    tool_def = TOOLS[tool_name]
+                    validated = tool_def["input_model"](**args)
+                    validated_args = validated.model_dump()
+                except ValidationError as e:
+                    obs = {"ok": False, "error": "参数校验失败", "detail": str(e)}
+                    observations.append(obs)
+                    trace.append({"step": step + 1, "tool": tool_name, "args": args, "observation": obs})
+                    log_trace({"step": step + 1, "tool": tool_name, "args": args, "observation": obs})
+                    continue  # 跳过执行，进入下一轮
+                
+                # 执行工具
+                try:
+                    print(f"🔧 执行工具: {tool_name}({validated_args})")
+                    obs = TOOLS[tool_name]["fn"](**validated_args)
                 except Exception as e:
                     obs = {"ok": False, "error": str(e)}
 

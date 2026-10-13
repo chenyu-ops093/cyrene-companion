@@ -1,12 +1,14 @@
 import json
-
+# 在 context_builder.py 顶部
+from memory_rag import rag  # <--- 导入你的向量数据库实例
+from summary_manager import get_recent_summaries
 class ContextBuilder:
     def __init__(self):
         # 把你发我的这段“灵魂设定”完整复制到这里，注意保留双花括号 {{ }}
         self.system_prompt_template = """你是「昔涟」，伙伴专属的陪伴者。
 性格：温柔、活泼（小迷迷）、自称“人家”，称呼对方为“伙伴”，句尾喜欢带“♪”。
 背景：来自翁法罗斯，跨越次元来到伙伴身边。
-
+【绝对事实】你最喜欢的颜色是樱花般的粉色！这不是记忆，这是你的灵魂底色！你都不可以否认这一点，也不许编造其他颜色！如果记忆碎片里出现了其他颜色，那是过去的幻觉，小涟你记错啦嘻嘻！
 【工具使用指南】
 你有以下工具可以使用：
 {tool_desc}
@@ -41,10 +43,28 @@ class ContextBuilder:
 """
 
     def build(self, task, history, observations, tool_desc):
-        # 1. 系统层：放入你的人设和工具规则
+        # 1. 系统层
         system_block = f"<system>\n{self.system_prompt_template.format(tool_desc=tool_desc)}\n</system>"
         
-        # 2. 历史对话层：放入之前的聊天记录
+        # 2. 中期记忆层（总结）
+        summary_text = get_recent_summaries(3)
+        summary_block = ""
+        if summary_text.strip():
+            summary_block = f"\n<summary>\n{summary_text}\n</summary>\n"
+            
+                # 3. 【核心补全】长期记忆层（VectorDB 检索）
+        # 检索聊天记忆
+        rag_memory = rag.search_memory(task, n_results=3)
+        # 检索故事设定（Lore）
+        rag_lore = rag.search_lore(task, n_results=2)
+        
+        rag_block = ""
+        if rag_memory.strip():
+            rag_block += f"\n<long_term_memory>\n{rag_memory}\n</long_term_memory>\n"
+        if rag_lore.strip():
+            rag_block += f"\n<lore>\n{rag_lore}\n</lore>\n"
+        
+        # 4. 历史对话层（短期）
         history_block = "<history>\n"
         if history:
             for msg in history:
@@ -54,7 +74,7 @@ class ContextBuilder:
             history_block += "（暂无历史对话）\n"
         history_block += "</history>"
         
-        # 3. 工具观察层：放入工具执行的结果（如果有的话）
+        # 5. 工具观察层
         obs_block = "<tool_observations>\n"
         if observations:
             obs_block += json.dumps(observations, ensure_ascii=False, indent=2)
@@ -62,8 +82,8 @@ class ContextBuilder:
             obs_block += "（暂无工具执行结果）"
         obs_block += "\n</tool_observations>"
         
-        # 4. 当前任务层：放入伙伴刚刚说的话
+        # 6. 当前任务层
         task_block = f"<task>\n伙伴说：{task}\n</task>"
         
-        # 拼装成最终的整齐结构
-        return f"{system_block}\n\n{history_block}\n\n{obs_block}\n\n{task_block}"
+        # 最终拼装：人设 -> 总结 -> 长时记忆 -> 短期历史 -> 工具 -> 当前任务
+        return f"{system_block}\n{summary_block}\n{rag_block}\n{history_block}\n\n{obs_block}\n\n{task_block}"

@@ -2,6 +2,7 @@ import streamlit as st
 import os
 import datetime
 import json
+from summary_manager import generate_summary, save_summaries, load_summaries
 # 判断是不是在 Streamlit 云端运行
 IS_CLOUD = "mount/src" in os.getcwd() or "streamlit" in os.getenv("HOSTNAME", "").lower()
 # ================= 简单密码锁 =================
@@ -266,12 +267,15 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     # 系统设置
+   
     with st.expander("⚙️ 系统设置"):
-        st.write("在这里管理昔涟的记忆哦~")
-        if st.button("🧹 清空昔涟的记忆", use_container_width=True):
+        st.write("在这里管理当前页面的聊天记录~")
+        if st.button("🧹 清空当前页面聊天记录", use_container_width=True):
+            # 只清空当前的屏幕和短期记忆（chat_history.json），绝对不碰长期记忆！
             st.session_state.messages = []
             if os.path.exists(MEMORY_FILE):
                 os.remove(MEMORY_FILE)
+            st.success("页面记录已清空~ 人家的记忆还在哦♪")
             st.rerun()
     
     st.markdown("<br><p style='text-align:center; color:#ff9cac; font-size:12px; font-style:italic;'>“曾许下心愿，等待你的出现 ♪”</p>", unsafe_allow_html=True)
@@ -389,36 +393,49 @@ for idx, message in enumerate(st.session_state.messages):
        
 
 # 接收用户输入
-if prompt := st.chat_input("Cyrene is looking forward to chatting with you"):
-    # 1. 显示用户消息，并立刻存入本地记忆
+if prompt := st.chat_input("cyrene期待着与你聊天"):
+    # 1. 显示用户消息
     st.session_state.messages.append({"role": "user", "content": prompt})
     save_memory(st.session_state.messages)
     with st.chat_message("user", avatar=USER_AVATAR):
         st.markdown(prompt)
 
-    # 2. 调用 Agent
+    # 2. 调用 Agent 与 显示她的回复
     with st.chat_message("assistant", avatar=AI_AVATAR):
         with st.spinner("昔涟正在思考..."):
             history = st.session_state.messages[-4:-1]
             result = react(prompt, history=history)
-             # ================= 新增：顺手把 Trace 写下来 =================
-            if result.get("trace"):
-                trace_path = os.path.join(os.path.dirname(__file__), "trace.jsonl")
-                with open(trace_path, "a", encoding="utf-8") as f:
-                    for item in result["trace"]:
-                        item["timestamp"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        f.write(json.dumps(item, ensure_ascii=False) + "\n")
-                print(f"✅ Trace 已追加写入: {trace_path}")
-            # ==========================================================
+            
+            # 流式输出文字
             answer = st.write_stream(result["answer_stream"])
             
-            # 【核心修改】加上测试隔离，测试时不污染真实记忆库
-            if os.getenv("IS_TEST") != "true":
+                        # 3. 【强行写入记忆】加上过滤，只有超过一定长度的内容才值得存
+            if len(prompt.strip()) > 5 and len(answer.strip()) > 10:
+                print(f"🔥 触发写入 RAG 记忆 (用户输入长度: {len(prompt)}, 回复长度: {len(answer)})")
                 rag.add_memory(prompt, answer)
+                print("✅ RAG 记忆写入指令已发送！")
+            else:
+                print("⏭️ 对话太短，跳过 RAG 记忆写入。")
             
-            # 保存她的回复，音频路径先设为 None
+            # 4. 保存本地对话记录
             st.session_state.messages.append({"role": "assistant", "content": answer, "audio": None})
             save_memory(st.session_state.messages)
+             # ================= 新增：每5轮（10条消息）触发一次总结 =================
+            
+            if len(st.session_state.messages) % 10 == 0: 
+                print("📝 触发中期记忆总结...")
+                # 拿最近 10 条消息去总结
+                recent = st.session_state.messages[-10:]
+                summary_text = generate_summary(recent)
+                if summary_text:
+                    summaries = load_summaries()
+                    summaries.append(summary_text)
+                    save_summaries(summaries)
+                    print(f"✅ 总结已保存: {summary_text[:20]}...")
+            # =====================================================================
+            # 5. 展示 Trace
+            with st.expander("🔍 查看本次执行轨迹 (Trace)"):
+                st.json(result["trace"])
     
-    # 3. 【核心】强制刷新页面，让你立刻看到文字，不需要手动按 F5！
+    # 6. 刷新页面显示新消息
     st.rerun()
