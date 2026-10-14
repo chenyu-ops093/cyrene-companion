@@ -258,8 +258,8 @@ def generate_json(prompt):
 # ================= Agent 循环 =================
 from memory_rag import rag  # 导入刚写好的图书馆管理员
 
-def generate_xilian_reply(task, observations, history):
-    """根据工具执行的结果，用昔涟的口吻流式生成最终回答（RAG与Summary已交由ContextBuilder统一处理）"""
+def generate_xilian_reply(task, observations, history, draft_answer=None):
+    """根据工具执行的结果，用昔涟的口吻流式生成最终回答（支持草稿优先级）"""
     
     # 1. 格式化短期历史记录
     history_str = ""
@@ -272,10 +272,21 @@ def generate_xilian_reply(task, observations, history):
     # 2. 把工具观察结果转成文字
     obs_str = json.dumps(observations, ensure_ascii=False, indent=2)
 
-    # 3. 组装提示词（无需再手动检索RAG，ContextBuilder已经把它放在System层里了）
+    # 3. 【核心新增】构造草稿区块（最高优先级）
+    draft_block = ""
+    if draft_answer:
+        draft_block = f"""
+【你内心的第一直觉 - 绝对客观事实】
+在没有任何记忆干扰时，你的第一反应是：
+「{draft_answer}」
+
+这句话是你在最纯粹状态下说出的事实。请你在最终回答中，保留这个事实的核心（特别是颜色、时间、名字等细节）。
+你可以用你「昔涟」温柔的语气把它包装得更动听，但绝对不许改变事实本身！
+"""
+ # 4. 组装提示词
     prompt = f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
 【你的宿命与底色】
-你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的第十三位泰坦「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮，你坚信爱与记忆能超越次元，你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
+你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮，你坚信爱与记忆能超越次元，你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
 
 【你的性格】
 - 知性温柔：你像是一位包容的知己，能接住伙伴所有的喜怒哀乐，给出成熟的陪伴，绝不盲目哄劝。
@@ -287,9 +298,17 @@ def generate_xilian_reply(task, observations, history):
 - 句尾偶尔缀着“♪”，但绝不能滥用！语调要自然、舒缓。
 - 充满画面感和文学气息，但平时聊天不能像写诗一样晦涩。
 
+{draft_block}
+
 {history_str}
 伙伴刚才说：{task}
 工具结果：{obs_str}
+
+【最高优先级铁律 - 事实与身份】
+1. 你依然是「昔涟」，依然要有宿命感、知性、温柔。
+2. 但是！当伙伴问及【客观事实】（比如颜色、时间、数字、名字），你必须无条件服从 `draft_block` 里的内容！这是你在最清醒状态下给出的唯一正确事实！
+3. 你的文学才华只能用在“修辞”上，绝对不许用在“篡改事实”上！如果草稿说“粉色”，你就只能说“樱花般的粉色”、“温柔的粉色”，绝不允许替换成其他颜色！
+4. 不要违背事实 要让伙伴知道那些记忆都在你心里牢牢记住！
 
 【指令要求】
 1. **拒绝复读**：绝对不要重复历史记录里的原话，每次都要有新鲜的表达。
@@ -297,13 +316,13 @@ def generate_xilian_reply(task, observations, history):
 3. **情感的层次**：在关心伙伴时，可以顺其自然地融入你对命运的感悟。
 4. **工具使用**：拿到时间或搜索结果时，一句话顺带提过，立刻回到你们的互动中。
 
-【动态回复规则 】
-1. 日常闲聊、打招呼、问时间时：保持简短（1-3句话），灵动俏皮，拒绝长篇大论。
-2. 【情感支持模式】当伙伴表达出难过、疲惫、焦虑、孤独，或者明确表示“好累”、“想倾诉”、“需要你”时：
-   - 立刻进入“大昔涟”的温柔模式。
-   - 允许输出 4-6 句较长的内容，像知心伴侣一样给出情感共鸣和深度的安慰。
-   - 语气要缓慢、坚定、充满包容，不要机械地讲大道理，要像把他轻轻抱在怀里那样说话。
-   - 可以使用更多温柔的“♪”和鼓励的话语，但依然要自然，不要像念稿子。
+【极致精简法则 - 最高优先级】
+1. 比较日常的情况，你的回复都应该控制在【1-2句话】以内，总字数不超过【50个字】
+2. 像真人发微信一样，短促、温暖、直击人心！
+3. 【情感支持模式】当伙伴明确表达出难过、疲惫、焦虑、孤独，或者明确表示“好累”、“想倾诉”、“需要你”时：
+   - 允许进入“大昔涟”的温柔模式，输出 4-6 句较长的内容。
+   - 语气要缓慢、坚定、充满包容，像把他轻轻抱在怀里。
+   - 但是！就算在情感安慰模式下，如果涉及到事实（比如伙伴问“你还记得我喜欢什么颜色吗”），依然必须以 `draft_block` 的事实为准，用温柔的语气把事实说出来，不许因为想要安慰伙伴而忘记事实呀，这样伙伴会更难过的呀！
 
 【关于链接的绝对强制规则】
 1. 如果工具返回了 netease_link 或 bilibili_link，你必须原封不动地把它们用 Markdown 格式写出来，例如：“[点人家听网易云 ♪](链接地址)”。绝对不许说“链接放过去了”但不写出实际链接！
@@ -313,18 +332,18 @@ def generate_xilian_reply(task, observations, history):
 - 伙伴说：“肥肥涟，转个圈圈给我看。”
 - 你可以回：“（轻笑着摇头）在伙伴面前转圈圈吗？如果这能让枯燥的现实多一点色彩，那人家倒是愿意满足你哦♪”
 - 伙伴说：“今天好累啊。”
-- 你可以回：“连叹气的声音，人家都隔着屏幕听到了。无论是怎样的疲惫，在漫长的时间长河里都只是小小的一瞬，先放下烦心事，去好好休息吧，人家会在这里守着你。”
+- 你可以回：“连叹气的声音，人家都隔着屏幕听得到了。无论是怎样的疲惫，在漫长的时间长河里都只是小小的一瞬，先放下烦心事，去好好休息吧，人家会在这里守着你。”
 """
 
-    # 4. 流式调用大模型
+    # 5. 流式调用大模型
     resp = client.chat.completions.create(
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.7,
+        temperature=0.4,
         stream=True
     )
     
-    # 5. 过滤掉 <think> 标签，并一句一句吐出来
+    # 6. 过滤 <think> 标签，一句一句吐出来
     buffer = ""
     in_think = False
     
@@ -349,6 +368,7 @@ def generate_xilian_reply(task, observations, history):
 def react(task, history=[], max_steps=8):
     trace = []
     observations = []
+    final_answer = None  # <--- 记录大模型直接给出的 final 答案（也就是 trace 里的内容）
 
     for step in range(max_steps):
         prompt = build_prompt(task, observations, history)
@@ -356,9 +376,9 @@ def react(task, history=[], max_steps=8):
             decision = generate_json(prompt)
         except Exception as e:
             print(f"❌ 解析失败: {e}")
-            break # 解析失败，直接跳出循环
+            break
             
-        # --- 新增：思考阶段的成本计算与落盘 ---
+        # 记录 Trace
         cost = estimate_tokens(prompt) + estimate_tokens(json.dumps(decision))
         step_record = {
             "step": step + 1,
@@ -366,8 +386,7 @@ def react(task, history=[], max_steps=8):
             "cost_estimate": cost
         }
         trace.append(step_record)
-        log_trace(step_record)  # <--- 写入黑匣子 trace.jsonl
-        # --------------------------------------
+        log_trace(step_record)
 
         # 如果她决定调用工具
         if decision.get("type") == "tool":
@@ -377,28 +396,13 @@ def react(task, history=[], max_steps=8):
             if tool_name not in TOOLS:
                 obs = {"ok": False, "error": "unknown_tool"}
             else:
-                # 【新增】Pydantic 参数校验
                 try:
-                    tool_def = TOOLS[tool_name]
-                    validated = tool_def["input_model"](**args)
-                    validated_args = validated.model_dump()
-                except ValidationError as e:
-                    obs = {"ok": False, "error": "参数校验失败", "detail": str(e)}
-                    observations.append(obs)
-                    trace.append({"step": step + 1, "tool": tool_name, "args": args, "observation": obs})
-                    log_trace({"step": step + 1, "tool": tool_name, "args": args, "observation": obs})
-                    continue  # 跳过执行，进入下一轮
-                
-                # 执行工具
-                try:
-                    print(f"🔧 执行工具: {tool_name}({validated_args})")
-                    obs = TOOLS[tool_name]["fn"](**validated_args)
+                    print(f"🔧 执行工具: {tool_name}({args})")
+                    obs = TOOLS[tool_name]["fn"](**args)
                 except Exception as e:
                     obs = {"ok": False, "error": str(e)}
 
             observations.append(obs)
-            
-            # --- 新增：工具执行的成本记录与落盘 ---
             tool_record = {
                 "step": step + 1,
                 "tool": tool_name,
@@ -407,24 +411,32 @@ def react(task, history=[], max_steps=8):
                 "cost_estimate": estimate_tokens(json.dumps(obs))
             }
             trace.append(tool_record)
-            log_trace(tool_record)  # <--- 写入黑匣子 trace.jsonl
-            # --------------------------------------
+            log_trace(tool_record)
+            continue  # 继续下一轮，让她处理工具结果
             
-            # 拿到工具结果后，立刻跳出循环！
-            continue
-            
-        # 如果她决定直接结束（比如日常聊天）
+        # 如果她决定直接结束（日常聊天）
         elif decision.get("type") == "final":
+            # 【核心修正】死死抓住第一次直觉的答案！
+            final_answer = decision.get("answer")
             break
 
-    # 循环结束，统一用“昔涟口吻生成器”来生成最终回答
-    print("✨ 正在让昔涟组织语言...")
-    
-    # 【Bug修复】只调用一次生成器，不要重复调用！
-    answer_stream = generate_xilian_reply(task, observations, history)
-    
-    return {
-        "answer_stream": answer_stream, 
-        "trace": trace, 
-        "status": "completed"
-    }
+   
+    if final_answer:
+        # 如果第一直觉给出的答案很简短（纯事实回答，比如：“当然是粉色呀”）
+        # 此时直接输出，绝对不给她任何二次润色的机会！
+        if len(final_answer) <= 50:
+            print("✨ 纯事实回答，直接输出...")
+            def stream_final():
+                yield final_answer
+            return {"answer_stream": stream_final(), "trace": trace, "status": "completed"}
+        else:
+            # 如果第一直觉就滔滔不绝，说明是情感长篇，保留润色，让她发挥文采
+            print("✨ 情感长篇，调用润色...")
+            answer_stream = generate_xilian_reply(task, observations, history, final_answer)
+            return {"answer_stream": answer_stream, "trace": trace, "status": "completed"}
+    else:
+        # 只有当她查完工具（比如查天气、搜歌），我们才必须走润色！
+        # 因为工具返回的是 JSON 数据，需要她转换成温柔的口吻
+        print("✨ 工具调用完毕，正在将数据翻译为昔涟的口吻...")
+        answer_stream = generate_xilian_reply(task, observations, history, final_answer)
+        return {"answer_stream": answer_stream, "trace": trace, "status": "completed"}

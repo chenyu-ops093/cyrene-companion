@@ -407,7 +407,30 @@ if prompt := st.chat_input("cyrene期待着与你聊天"):
             result = react(prompt, history=history)
             
             # 流式输出文字
-            answer = st.write_stream(result["answer_stream"])
+                       # 1. 接收原本的流式文字
+            raw_answer = st.write_stream(result["answer_stream"])
+            
+            # 2. 定义专属表情翻译函数
+            import re
+            import base64
+            import os
+
+            def replace_stickers(text):
+                def img_tag(match):
+                    name = match.group(1).lower().strip()
+                    path = f"stickers/{name}.png"
+                    if os.path.exists(path):
+                        with open(path, "rb") as f:
+                            b64 = base64.b64encode(f.read()).decode()
+                        return f'<img src="data:image/png;base64,{b64}" width="45" style="vertical-align: middle; margin: 0 5px; border-radius: 8px;">'
+                    return match.group(0)
+                return re.sub(r'\[([a-zA-Z_ ]+)\]', img_tag, text)
+
+            # 3. 执行替换（把 [happy] 变成图片）
+            answer = replace_stickers(raw_answer)
+            
+            # 4. 重新渲染替换后的内容（覆盖刚才的流式文字）
+            st.markdown(answer, unsafe_allow_html=True)
             
                         # 3. 【强行写入记忆】加上过滤，只有超过一定长度的内容才值得存
             if len(prompt.strip()) > 5 and len(answer.strip()) > 10:
