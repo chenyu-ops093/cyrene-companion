@@ -1,19 +1,41 @@
-import chromadb
+"""查看长期记忆（只读脚本，不会修改向量库）。"""
 
-# 连接到你的本地记忆库
-client = chromadb.PersistentClient(path="./chroma_db")
-collection = client.get_or_create_collection(name="xilian_memory")
+from __future__ import annotations
 
-# 获取里面所有的记忆
-results = collection.get()
+import config
 
-print(f"📊 当前记忆库里共有 {len(results['documents'])} 条记忆\n")
-print("=" * 40)
 
-# 逐条打印出来
-for i, doc in enumerate(results['documents']):
-    print(f"【记忆 {i+1}】")
-    print(doc)
-    print("-" * 20)
+def main() -> None:
+    import chromadb
 
-print("\n💡 如果这里是空的，说明你的记忆根本没有存进向量库！")
+    try:
+        client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+        collection = client.get_or_create_collection(name="xilian_memory")
+        results = collection.get()
+    except Exception as exc:
+        print(f"❌ 打开向量库失败：{exc}")
+        return
+
+    docs = results.get("documents") or []
+    metas = results.get("metadatas") or []
+    print(f"📊 当前记忆库里共有 {len(docs)} 条记忆\n")
+    print("=" * 40)
+
+    for i, doc in enumerate(docs):
+        ts = (metas[i] or {}).get("ts") if i < len(metas) else None
+        print(f"【记忆 {i + 1}】{f'（{ts}）' if ts else ''}")
+        print(doc)
+        print("-" * 20)
+
+    if not docs:
+        print("\n💡 这里是空的，说明还没有对话被写进长期记忆。")
+
+    try:
+        lore = client.get_or_create_collection(name="xilian_lore")
+        print(f"\n📚 故事设定共 {lore.count()} 段")
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()

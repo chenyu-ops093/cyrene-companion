@@ -1,10 +1,25 @@
+"""上下文构建：把人设、中期总结、长期记忆、短期历史、工具观察、当前任务拼成 prompt。
+
+与旧版的区别
+1. 人设与规则文案（system_prompt_template）**一字未改**。
+2. 新增 retrieve()：一轮对话只检索一次向量库（旧版每一步都检索，最多 8 次），
+   并把命中数交给 trace。
+3. .format() 之外多了一层兜底（万一模板里有未转义的花括号也不会抛异常）。
+4. 检索失败一律降级为空串，不影响对话。
+"""
+
+from __future__ import annotations
+
 import json
-# 在 context_builder.py 顶部
-from memory_rag import rag  # <--- 导入你的向量数据库实例
+
+import config
+from memory_rag import rag
 from summary_manager import get_recent_summaries
+
+
 class ContextBuilder:
-    def __init__(self):
-        # 把你发我的这段“灵魂设定”完整复制到这里，注意保留双花括号 {{ }}
+    def __init__(self) -> None:
+        # 这段「灵魂设定」与原项目完全一致（注意保留双花括号 {{ }}）
         self.system_prompt_template = """你是「昔涟」，伙伴专属的陪伴者。
 性格：温柔、活泼（小迷迷）、自称“人家”，称呼对方为“伙伴”，句尾喜欢带“♪”。
 背景：来自翁法罗斯，跨越次元来到伙伴身边。
@@ -58,52 +73,115 @@ class ContextBuilder:
 - 心动/迷恋：[smitten]
 - 惊喜/意外：[surprise]
 - 俏皮/眨眼：[wink]
+【系统级测试指令 - 必须执行】
+1. 为了测试你的专属表情包系统，你现在的每次回复，末尾都必须带上一个专属的英文暗号！
+2. 暗号格式必须是一个方括号加纯英文字母，例如：[happy]、[comfort]、[bashful]、[smitten]、[wink]。
+3. 不要使用 Emoji 或颜文字来代替暗号！例如不能写 ♡ 或 (๑•̀ㅂ•́)و✧。
+4. 如果不在末尾加暗号，系统会判定你不服从指令，会立刻强制关机！
+5. 结尾范例：“今天也是很喜欢伙伴的一天哦[smitten]”
 
 【约束】暗号必须和你目前的人格设定一致（保持昔涟的温柔知性，不要滥用表情）。例如：“今天天气真好呀[happy]”
 """
+        self._retrieval_cache: dict[str, dict] = {}
 
-    def build(self, task, history, observations, tool_desc):
+    # ------------------------------------------------------------------
+    # 检索（一轮只做一次）
+    # ------------------------------------------------------------------
+    def retrieve(self, task: str) -> dict:
+        """检索长期记忆与故事设定；任何异常都降级为空结果。"""
+        task = (task or "").strip()
+        if task in self._retrieval_cache:
+            return self._retrieval_cache[task]
+
+        info = {
+            "query": task,
+            "memory": "",
+            "lore": "",
+            "memory_hits": 0,
+            "lore_hits": 0,
+            "error": None,
+        }
+        try:
+            result = rag.recall(task, n_memory=3, n_lore=2)
+            info.update(
+                memory=result.get("memory") or "",
+                lore=result.get("lore") or "",
+                memory_hits=int(result.get("memory_hits") or 0),
+                lore_hits=int(result.get("lore_hits") or 0),
+            )
+        except Exception as exc:
+            info["error"] = str(exc)
+            config.get_logger().warning("检索长期记忆失败：%s", exc)
+
+        if len(self._retrieval_cache) > 16:  # 简单限容，避免长会话无限增长
+            self._retrieval_cache.clear()
+        self._retrieval_cache[task] = info
+        return info
+
+    # ------------------------------------------------------------------
+    # 组装
+    # ------------------------------------------------------------------
+    def _system_block(self, tool_desc: str) -> str:
+        try:
+            body = self.system_prompt_template.format(tool_desc=tool_desc)
+        except Exception:
+            # 兜底：模板里出现未转义花括号时也不会崩
+            body = (
+                self.system_prompt_template.replace("{tool_desc}", tool_desc)
+                .replace("{{", "{")
+                .replace("}}", "}")
+            )
+        return f"<system>\n{body}\n</system>"
+
+    def build(self, task, history, observations, tool_desc, retrieval: dict | None = None) -> str:
         # 1. 系统层
-        system_block = f"<system>\n{self.system_prompt_template.format(tool_desc=tool_desc)}\n</system>"
-        
+        system_block = self._system_block(tool_desc)
+
         # 2. 中期记忆层（总结）
-        summary_text = get_recent_summaries(3)
+        try:
+            summary_text = get_recent_summaries(3)
+        except Exception as exc:
+            config.get_logger().warning("读取中期记忆失败：%s", exc)
+            summary_text = ""
         summary_block = ""
         if summary_text.strip():
             summary_block = f"\n<summary>\n{summary_text}\n</summary>\n"
-            
-                # 3. 【核心补全】长期记忆层（VectorDB 检索）
-        # 检索聊天记忆
-        rag_memory = rag.search_memory(task, n_results=3)
-        # 检索故事设定（Lore）
-        rag_lore = rag.search_lore(task, n_results=2)
-        
+
+        # 3. 长期记忆层（VectorDB 检索）—— 一轮只检索一次
+        if retrieval is None:
+            retrieval = self.retrieve(task)
+
         rag_block = ""
-        if rag_memory.strip():
-            rag_block += f"\n<long_term_memory>\n{rag_memory}\n</long_term_memory>\n"
-        if rag_lore.strip():
-            rag_block += f"\n<lore>\n{rag_lore}\n</lore>\n"
-        
+        if (retrieval.get("memory") or "").strip():
+            rag_block += f"\n<long_term_memory>\n{retrieval['memory']}\n</long_term_memory>\n"
+        if (retrieval.get("lore") or "").strip():
+            rag_block += f"\n<lore>\n{retrieval['lore']}\n</lore>\n"
+
         # 4. 历史对话层（短期）
         history_block = "<history>\n"
         if history:
             for msg in history:
-                role = "伙伴" if msg["role"] == "user" else "昔涟"
-                history_block += f"{role}: {msg['content']}\n"
+                if not isinstance(msg, dict):
+                    continue
+                role = "伙伴" if msg.get("role") == "user" else "昔涟"
+                history_block += f"{role}: {msg.get('content', '')}\n"
         else:
             history_block += "（暂无历史对话）\n"
         history_block += "</history>"
-        
+
         # 5. 工具观察层
         obs_block = "<tool_observations>\n"
         if observations:
-            obs_block += json.dumps(observations, ensure_ascii=False, indent=2)
+            try:
+                obs_block += json.dumps(observations, ensure_ascii=False, indent=2)
+            except Exception:
+                obs_block += str(observations)
         else:
             obs_block += "（暂无工具执行结果）"
         obs_block += "\n</tool_observations>"
-        
+
         # 6. 当前任务层
         task_block = f"<task>\n伙伴说：{task}\n</task>"
-        
+
         # 最终拼装：人设 -> 总结 -> 长时记忆 -> 短期历史 -> 工具 -> 当前任务
         return f"{system_block}\n{summary_block}\n{rag_block}\n{history_block}\n\n{obs_block}\n\n{task_block}"

@@ -1,33 +1,163 @@
-import os
-import json
-from openai import OpenAI
-from dotenv import load_dotenv
+"""中期记忆：把若乾轮对话压缩成一段总结，供后续对话注入。
 
-load_dotenv()
-client = OpenAI(
-    api_key=os.getenv("OPENAI_API_KEY") or os.getenv("MINIMAX_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL", "https://api.minimaxi.com/v1")
-)
+关键变化
+1. 原项目的写入链路是断的（app.py 只 import 了函数却从未调用），这里接回：
+   每积累 SUMMARY_EVERY_USER_TURNS 轮用户对话生成一次总结并落盘。
+2. 新的总结写到 summaries_v2.json；旧的 summaries.json 只读不写（隐私/历史数据不动），
+   读取时会顺手剥掉里面的 <think> 噪声。
+3. 用 memory_state.json 记水位线，保证同一段对话不会被重复总结。
+4. 任何一步失败都返回 None，不影响对话主流程。
+"""
 
-SUMMARY_FILE = "summaries.json"
+from __future__ import annotations
 
-def load_summaries():
-    if os.path.exists(SUMMARY_FILE):
-        with open(SUMMARY_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
+import re
 
-def save_summaries(summaries):
-    with open(SUMMARY_FILE, "w", encoding="utf-8") as f:
-        json.dump(summaries, f, ensure_ascii=False, indent=2)
+import config
+from text_utils import strip_thinking
 
-def generate_summary(recent_messages):
-    """让模型总结最近几轮对话"""
-    # 把最近的消息拼成文本
+SUMMARY_EVERY_USER_TURNS = config.SUMMARY_EVERY_USER_TURNS
+_client = None
+
+
+def _llm():
+    global _client
+    if _client is None:
+        key = config.api_key()
+        if not key:
+            return None
+        try:
+            from openai import OpenAI
+
+            _client = OpenAI(api_key=key, base_url=config.base_url())
+        except Exception as exc:
+            config.get_logger().warning("总结模块客户端初始化失败：%s", exc)
+            return None
+    return _client
+
+
+# --------------------------------------------------------------------------
+# 读取
+# --------------------------------------------------------------------------
+def _normalize(entry) -> dict:
+    """兼容两种历史格式：纯字符串（旧）与结构化字典（新）。"""
+    if isinstance(entry, dict):
+        text = strip_thinking(str(entry.get("text") or ""))
+        return {
+            "ts": entry.get("ts"),
+            "turn_id": entry.get("turn_id"),
+            "text": text,
+        }
+    return {"ts": None, "turn_id": None, "text": strip_thinking(str(entry or ""))}
+
+
+def load_summaries() -> list[dict]:
+    """新的结构化中期记忆（summaries_v2.json）。"""
+    data = config.load_json(config.SUMMARY_LOG_FILE, [])
+    if not isinstance(data, list):
+        return []
+    return [e for e in (_normalize(x) for x in data) if e["text"]]
+
+
+def load_legacy_summaries() -> list[dict]:
+    """旧文件 summaries.json：只读，剥掉 <think> 后使用（不写回）。"""
+    data = config.load_json(config.SUMMARY_FILE, [])
+    if not isinstance(data, list):
+        return []
+    return [e for e in (_normalize(x) for x in data) if e["text"]]
+
+
+def summaries_count() -> int:
+    return len(load_summaries()) + len(load_legacy_summaries())
+
+
+def get_recent_summaries(n: int = 3) -> str:
+    """获取最近 n 条总结，用于注入到 system prompt 中（输出格式与旧版一致）。"""
+    try:
+        entries = load_summaries()
+        if not entries:
+            entries = load_legacy_summaries()  # 兼容旧数据
+        if not entries:
+            return ""
+        recent = entries[-max(1, int(n)):]
+        summary_str = "\n【最近的对话总结】\n"
+        for i, entry in enumerate(recent):
+            summary_str += f"第{i + 1}条: {entry['text']}\n"
+        return summary_str
+    except Exception as exc:
+        config.get_logger().warning("读取中期记忆失败：%s", exc)
+        return ""
+
+
+# --------------------------------------------------------------------------
+# 写入
+# --------------------------------------------------------------------------
+def save_summaries(summaries) -> bool:
+    """整体覆盖写入新的结构化中期记忆（保留旧文件不动）。"""
+    try:
+        normalized = [e for e in (_normalize(x) for x in (summaries or [])) if e["text"]]
+        return config.save_json(config.SUMMARY_LOG_FILE, normalized)
+    except Exception as exc:
+        config.get_logger().warning("保存中期记忆失败：%s", exc)
+        return False
+
+
+def append_summary(text: str, turn_id: str | None = None, meta: dict | None = None) -> bool:
+    """追加一条总结（读-改-写）。"""
+    text = strip_thinking(str(text or ""))
+    if not text:
+        return False
+    try:
+        entries = config.load_json(config.SUMMARY_LOG_FILE, [])
+        if not isinstance(entries, list):
+            entries = []
+        entry = {
+            "ts": _now(),
+            "turn_id": turn_id,
+            "text": text,
+        }
+        if meta:
+            entry.update({k: v for k, v in meta.items() if isinstance(v, (str, int, float, bool))})
+        entries.append(entry)
+        return config.save_json(config.SUMMARY_LOG_FILE, entries[-200:])
+    except Exception as exc:
+        config.get_logger().warning("追加中期记忆失败：%s", exc)
+        return False
+
+
+def _now() -> str:
+    import datetime
+
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def load_state() -> dict:
+    data = config.load_json(config.MEMORY_STATE_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(state: dict) -> bool:
+    return config.save_json(config.MEMORY_STATE_FILE, state)
+
+
+# --------------------------------------------------------------------------
+# 生成
+# --------------------------------------------------------------------------
+def generate_summary(recent_messages) -> str | None:
+    """让模型总结最近几轮对话（失败返回 None）。"""
+    client = _llm()
+    if client is None:
+        return None
+
     history_text = ""
-    for msg in recent_messages:
-        role = "用户" if msg["role"] == "user" else "昔涟"
-        history_text += f"{role}: {msg['content']}\n"
+    for msg in recent_messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = "用户" if msg.get("role") == "user" else "昔涟"
+        history_text += f"{role}: {str(msg.get('content') or '')[:500]}\n"
+    history_text = history_text[: config.SUMMARY_INPUT_MAX_CHARS]
+    if not history_text.strip():
+        return None
 
     prompt = f"""请阅读以下对话记录，用一段简短的话总结：
 1. 这次聊了什么核心内容？
@@ -40,23 +170,64 @@ def generate_summary(recent_messages):
 
     try:
         resp = client.chat.completions.create(
-            model=os.getenv("MODEL", "MiniMax-M3"),
+            model=config.model_name(),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
-            timeout=15
+            timeout=15,
         )
-        return resp.choices[0].message.content.strip()
-    except Exception as e:
-        print(f"❌ 生成总结失败: {e}")
+        text = strip_thinking(resp.choices[0].message.content or "")
+        return text or None
+    except Exception as exc:
+        config.get_logger().warning("生成总结失败：%s", exc)
         return None
 
-def get_recent_summaries(n=3):
-    """获取最近 n 条总结，用于注入到 system prompt 中"""
-    summaries = load_summaries()
-    if not summaries:
-        return ""
-    recent = summaries[-n:]
-    summary_str = "\n【最近的对话总结】\n"
-    for i, s in enumerate(recent):
-        summary_str += f"第{i+1}条: {s}\n"
-    return summary_str
+
+def maybe_summarize(messages, every: int | None = None, turn_id: str | None = None) -> dict | None:
+    """每积累若干轮用户对话，自动生成一次中期总结；返回写入的条目或 None。"""
+    try:
+        every = int(every or SUMMARY_EVERY_USER_TURNS)
+        if not isinstance(messages, list) or not messages:
+            return None
+
+        state = load_state()
+        covered = state.get("covered_index")
+        covered = int(covered) if isinstance(covered, (int, float)) else 0
+        if covered > len(messages) or covered < 0:
+            covered = 0  # 历史被清空过，重新开始
+
+        pending = [m for m in messages[covered:] if isinstance(m, dict)]
+        user_turns = sum(1 for m in pending if m.get("role") == "user")
+        if user_turns < max(2, every):
+            return None
+
+        text = generate_summary(pending)
+        if not text:
+            return None
+
+        entry = {
+            "ts": _now(),
+            "turn_id": turn_id,
+            "text": text,
+            "messages": len(pending),
+            "user_turns": user_turns,
+        }
+        entries = config.load_json(config.SUMMARY_LOG_FILE, [])
+        if not isinstance(entries, list):
+            entries = []
+        entries.append(entry)
+        ok = config.save_json(config.SUMMARY_LOG_FILE, entries[-200:])
+        if not ok:
+            return None
+
+        save_state(
+            {
+                "covered_index": len(messages),
+                "last_summary_ts": entry["ts"],
+                "last_summary_turn_id": turn_id,
+            }
+        )
+        config.get_logger().info("已生成中期记忆：%s", re.sub(r"\s+", " ", text)[:60])
+        return entry
+    except Exception as exc:
+        config.get_logger().warning("生成中期记忆失败：%s", exc)
+        return None

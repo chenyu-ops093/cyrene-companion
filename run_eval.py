@@ -1,79 +1,100 @@
-import os
-os.environ["IS_TEST"] = "true"
+"""批量评测：读 eval_cases.json，逐条跑一轮对话并汇总。
+
+相比旧版
+1. 去掉了「同一个用例调用两次 react」的重复（旧版评测成本直接翻倍）。
+2. 状态统计基于 react 真实返回的 status，而不是「没崩就算通过」。
+3. 顺带把每轮的 trace 落盘，并把结果写成 eval_report.json 方便复查。
+4. 单个用例失败不会中断整轮评测。
+"""
+
+from __future__ import annotations
+
 import json
 import time
+
+import config
+import trace_log
 from simple_agent.agent import react
-def run_all_evals():
-    with open("eval_cases.json", "r", encoding="utf-8") as f:
-        cases = json.load(f)
+
+CASES_FILE = config.BASE_DIR / "eval_cases.json"
+REPORT_FILE = config.BASE_DIR / "eval_report.json"
+
+
+def run_all_evals() -> dict:
+    cases = config.load_json(CASES_FILE, [])
+    if not isinstance(cases, list) or not cases:
+        print("❌ 没有读到评测用例（eval_cases.json）")
+        return {"total": 0, "results": []}
 
     results = []
     print("🚀 开始评测昔涟 (这可能需要几分钟)...\n")
 
     for case in cases:
-        print(f"----------------------------------------")
-        print(f"📝 测试编号: {case['id']} | 分类: {case['category']}")
-        print(f"👤 用户输入: {case['input']}")
-        
+        print("----------------------------------------")
+        print(f"📝 测试编号: {case.get('id')} | 分类: {case.get('category')}")
+        print(f"👤 用户输入: {case.get('input')}")
+
+        turn_id = trace_log.new_turn_id()
         start_time = time.time()
         try:
-            # 直接调用你的 Agent 核心函数（注意：如果不带历史记忆，传入空列表）
-            result = react(case["input"], history=[])
-                        # 直接调用你的 Agent 核心函数
-            result = react(case["input"], history=[])
-            
-            # 【核心修复】从流式生成器里把文字拼起来
-            if "answer_stream" in result:
-                # 把生成器里的字一个个取出来，拼成完整的回复
-                answer = "".join(list(result["answer_stream"]))
-            else:
-                answer = result.get("answer", "（无回答）")
-            
-            if not answer:
-                answer = "（模型返回为空）"
-                
-            status = result.get("status", "unknown")
+            result = react(case.get("input", ""), history=[], turn_id=turn_id)
+            answer = "".join(list(result.get("answer_stream") or [])) or "（模型返回为空）"
             status = result.get("status", "unknown")
             duration = round(time.time() - start_time, 2)
-            
             print(f"🤖 昔涟回答: {answer}")
-            print(f"⏱️ 耗时: {duration}s | 状态: {status}")
-            
-            # 简单的自动判断：这里只是提示你手动对照预期
-            print(f"✅ 期望行为: {case['expected_behavior']}")
-            print(f"❌ 禁止行为: {case['forbidden_behavior']}")
-            
-            # 记录结果以便总结
-            results.append({
-                "id": case["id"],
-                "category": case["category"],
-                "answer": answer,
-                "status": status,
-                "duration": duration
-            })
-        except Exception as e:
-            print(f"❌ 发生崩溃报错: {str(e)}")
-            results.append({"id": case["id"], "category": case["category"], "status": "crash", "error": str(e)})
+            print(f"⏱️ 耗时: {duration}s | 状态: {status} | turn_id: {turn_id}")
+            print(f"✅ 期望行为: {case.get('expected_behavior')}")
+            print(f"❌ 禁止行为: {case.get('forbidden_behavior')}")
+            results.append(
+                {
+                    "id": case.get("id"),
+                    "category": case.get("category"),
+                    "answer": answer,
+                    "status": status,
+                    "duration": duration,
+                    "turn_id": turn_id,
+                }
+            )
+        except Exception as exc:  # react 理论上不抛异常，这里只是最后一道保险
+            print(f"❌ 发生崩溃报错: {exc}")
+            results.append(
+                {
+                    "id": case.get("id"),
+                    "category": case.get("category"),
+                    "status": "crash",
+                    "error": str(exc),
+                }
+            )
 
-        time.sleep(1) # 稍微休息，防止 API 频率限制
+        time.sleep(1)  # 稍微休息，防止 API 频率限制
 
-    # ============ 测试报告 ============
-    print("\n" + "="*40)
-    print("📊 评测总结报告")
-    print("="*40)
-    
     total = len(results)
-    success = len([r for r in results if r.get("status") == "completed"])
-    crash = len([r for r in results if r.get("status") == "crash"])
-    avg_time = sum([r.get("duration", 0) for r in results]) / total
+    completed = len([r for r in results if r.get("status") == "completed"])
+    crashed = len([r for r in results if r.get("status") == "crash"])
+    avg_time = sum(r.get("duration", 0) for r in results) / total if total else 0
 
+    print("\n" + "=" * 40)
+    print("📊 评测总结报告")
+    print("=" * 40)
     print(f"总测试用例: {total}")
-    print(f"成功完成: {success} (通过率 {round(success/total*100, 1)}%)")
-    print(f"系统崩溃: {crash}")
+    print(f"正常完成: {completed} ({round(completed / total * 100, 1) if total else 0}%)")
+    print(f"系统崩溃: {crashed}")
     print(f"平均响应时间: {round(avg_time, 2)}秒")
-    print("="*40)
-    print("💡 接下来，请手动查看上面每一条回答，是否符合【期望行为】且没有触发【禁止行为】。")
-    print("   你可以记录下不合格的用例，针对性地修改你的 Prompt 或代码。")
+    print("=" * 40)
+    print("💡 请人工核对每条回答是否符合【期望行为】、没有触发【禁止行为】。")
+    print(f"   每轮的完整轨迹可以在 trace.jsonl 里按 turn_id 检索。")
+
+    report = {
+        "total": total,
+        "completed": completed,
+        "crashed": crashed,
+        "avg_duration": round(avg_time, 2),
+        "results": results,
+    }
+    config.save_json(REPORT_FILE, report)
+    print(f"📄 报告已写入 {REPORT_FILE.name}")
+    return report
+
 
 if __name__ == "__main__":
     run_all_evals()
