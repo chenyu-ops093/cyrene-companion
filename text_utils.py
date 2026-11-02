@@ -65,7 +65,11 @@ def replace_stickers(text: str) -> str:
         )
 
     try:
-        return _CODE_RE.sub(img_tag, text)
+        # ~ 在 markdown（GFM）里是"删除线"语法：`A~B~C` 会把中间划掉、~ 也消失，
+        # 看起来就像"后半句被吃掉"。而 ~ 本来就是"拖长音"，干脆显示成音符 ♪
+        # （她本来就爱用 ♪），既不是 markdown 语法，又更好看。
+        safe = text.replace("~", "♪")
+        return _CODE_RE.sub(img_tag, safe)
     except Exception:
         return text
 

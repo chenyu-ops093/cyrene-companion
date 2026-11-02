@@ -1,44 +1,118 @@
-"""把 xilian_lore.txt 灌进「故事设定」向量库（可重复运行，不会重复插入）。
+"""把「故事里的昔涟」灌进向量库（按主题卡切片，可重复运行）。
 
-原来用 collection.add()，第二次运行会因为 ID 重复直接抛异常；
-现在用 upsert，重复运行是安全的。
+设计
+- 源文件：`lore_canon.md`（主题卡，每张卡以 `## ` 标题开头）
+- 切片：**按 `## ` 主题**切，而不是按段落/句子 —— 一次检索命中一整张卡，她讲得出完整故事
+- 每个切片前面带上主题名，便于检索命中
+- 旧的单句碎片（lore_0 …）会被清掉，避免和主题卡重复
+- `lore_self.txt`（她"为什么在这里"）**不入库**：它不进检索，只在 context 里固定注入一小段
 """
 
 from __future__ import annotations
 
+import hashlib
+import re
+
 import config
 
 
-def ingest_lore() -> int:
+def split_cards(text: str) -> list[tuple[str, str]]:
+    """按 `## ` 标题切主题卡，返回 [(标题, 正文)]。"""
+    cards: list[tuple[str, str]] = []
+    current_title = ""
+    current_lines: list[str] = []
+
+    def flush() -> None:
+        body = "\n".join(current_lines).strip()
+        if current_title and body:
+            cards.append((current_title, body))
+
+    for line in text.splitlines():
+        if line.startswith("## "):
+            flush()
+            current_title = line[3:].strip()
+            current_lines = []
+        elif line.startswith("# "):
+            # 文件大标题，跳过
+            continue
+        else:
+            current_lines.append(line)
+    flush()
+    return cards
+
+
+def ingest_lore(verbose: bool = True) -> int:
     import chromadb
 
-    print("正在把故事存入昔涟的记忆书架...")
-    try:
-        client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
-        # 专属于「故事设定」的集合，与聊天记忆完全隔离
-        lore_collection = client.get_or_create_collection(name="xilian_lore")
-    except Exception as exc:
-        print(f"❌ 打开向量库失败：{exc}")
-        return 0
-
-    content = config.read_text(config.BASE_DIR / "xilian_lore.txt", "")
+    source = config.BASE_DIR / "lore_canon.md"
+    content = config.read_text(source, "")
     if not content.strip():
-        print("❌ 没有读到 xilian_lore.txt 的内容")
+        if verbose:
+            print(f"❌ 没有读到 {source.name}")
         return 0
 
-    # 按段落切分
-    chunks = [p.strip() for p in content.split("\n\n") if p.strip()]
-    documents = chunks
-    ids = [f"lore_{i}" for i in range(len(chunks))]
-    metadatas = [{"type": "lore"} for _ in chunks]
+    cards = split_cards(content)
+    if not cards:
+        if verbose:
+            print("❌ lore_canon.md 里没有 `## ` 主题卡")
+        return 0
 
     try:
-        lore_collection.upsert(documents=documents, ids=ids, metadatas=metadatas)
+        from zh_embedding import ZhEmbeddingFunction
+
+        client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+        collection = client.get_or_create_collection(
+            name="xilian_lore", embedding_function=ZhEmbeddingFunction()
+        )
     except Exception as exc:
-        print(f"❌ 写入失败：{exc}")
+        if verbose:
+            print(f"❌ 打开向量库失败：{exc}")
         return 0
 
-    print(f"✅ 成功存入 {len(documents)} 段故事设定（当前共 {lore_collection.count()} 段）！")
+    # 清掉旧的单句碎片（lore_0/lore_1/…），只保留主题卡
+    try:
+        existing = collection.get()
+        old_ids = [i for i in existing.get("ids", []) if str(i).startswith("lore_")]
+        if old_ids:
+            collection.delete(ids=old_ids)
+            if verbose:
+                print(f"   清掉旧碎片 {len(old_ids)} 条")
+    except Exception:
+        pass
+
+    documents: list[str] = []
+    ids: list[str] = []
+    metadatas: list[dict] = []
+    for title, body in cards:
+        # 主题名放在正文前面，检索时更容易命中
+        doc = f"【{title}】\n{body}"
+        digest = hashlib.sha1(f"{title}|{body}".encode("utf-8")).hexdigest()[:12]
+        documents.append(doc)
+        ids.append(f"card_{digest}")
+        metadatas.append({"type": "lore", "topic": title})
+
+    # 对账：删掉那些源文件里已经没有的旧卡（保证删卡也生效）
+    try:
+        existing_ids = set(collection.get().get("ids", []))
+        stale = [i for i in existing_ids if str(i).startswith("card_") and i not in set(ids)]
+        if stale:
+            collection.delete(ids=stale)
+            if verbose:
+                print(f"   删掉已移除的旧卡 {len(stale)} 张")
+    except Exception:
+        pass
+
+    try:
+        collection.upsert(documents=documents, ids=ids, metadatas=metadatas)
+    except Exception as exc:
+        if verbose:
+            print(f"❌ 写入失败：{exc}")
+        return 0
+
+    if verbose:
+        print(f"✅ 存入 {len(documents)} 张主题卡（当前共 {collection.count()} 条）")
+        for title, body in cards:
+            print(f"   · {title}（{len(body)} 字）")
     return len(documents)
 
 

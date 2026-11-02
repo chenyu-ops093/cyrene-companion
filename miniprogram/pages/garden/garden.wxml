@@ -1,0 +1,77 @@
+<view class="page">
+  <!-- 今天的心情花 -->
+  <view class="panel">
+    <view class="panel-title">今天的心情花</view>
+
+    <block wx:if="{{today && !picking}}">
+      <view class="today">
+        <text class="today-emoji">{{today.emoji}}</text>
+        <view class="today-info">
+          <view class="today-name">{{today.name}}</view>
+          <view class="today-meaning">{{today.meaning}}</view>
+        </view>
+        <view class="today-change" bindtap="startPick">换一朵</view>
+      </view>
+      <view wx:if="{{today.note}}" class="today-note">「{{today.note}}」</view>
+      <view wx:if="{{todayReply}}" class="today-reply">{{todayReply}}</view>
+    </block>
+
+    <view wx:else class="chips">
+      <view
+        wx:for="{{options}}"
+        wx:key="key"
+        class="chip"
+        data-key="{{item.key}}"
+        bindtap="onPick"
+        hover-class="chip-hover"
+      >
+        <text class="chip-emoji">{{item.emoji}}</text>
+        <text class="chip-name">{{item.name}}</text>
+        <text class="chip-meaning">{{item.meaning}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 最近的花圃 -->
+  <view class="panel">
+    <view class="panel-title">最近 30 天 · 共 {{total}} 朵</view>
+    <view wx:if="{{!days.length}}" class="empty">花圃还空着，种下第一朵吧~</view>
+    <view wx:else class="grid">
+      <view
+        wx:for="{{days}}"
+        wx:key="day"
+        class="cell"
+        data-index="{{index}}"
+        bindtap="showNote"
+        hover-class="cell-hover"
+      >
+        <text class="cell-emoji">{{item.emoji}}</text>
+        <text class="cell-day">{{item.label}}</text>
+      </view>
+    </view>
+    <view wx:if="{{weekText}}" class="week">本周：{{weekText}}</view>
+  </view>
+
+  <!-- 纪念日 -->
+  <view class="panel">
+    <view class="panel-title">纪念日</view>
+    <view wx:if="{{!milestones.length}}" class="empty">还没有纪念日，点下面记一个</view>
+    <view
+      wx:for="{{milestones}}"
+      wx:key="id"
+      class="ms"
+      data-index="{{index}}"
+      bindlongpress="removeMilestone"
+    >
+      <view class="ms-left">
+        <view class="ms-title">{{item.title}}<text wx:if="{{item.auto}}" class="ms-auto">自动</text></view>
+        <view class="ms-day">{{item.day}} · 已经 {{item.days}} 天</view>
+      </view>
+      <view wx:if="{{item.repeat !== 'none' && !item.auto}}" class="ms-repeat">{{item.repeatText}}</view>
+    </view>
+    <view class="add" bindtap="addMilestone">＋ 记住今天</view>
+    <view class="hint">长按一条可以删除（自动的那条不能删）</view>
+  </view>
+
+  <view class="bottom-space"></view>
+</view>

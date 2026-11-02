@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ff9ec4">
+<title>昔涟 · 待修问题清单</title>
+<style>
+  :root {
+    --fg: #23232b; --bg: #fdfafb; --muted: #6b6b78; --line: #ead9e2;
+    --accent: #d6437f; --code-bg: #f6f1f4; --card: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e9e6ea; --bg: #16151a; --muted: #a09aa6; --line: #33303a;
+      --accent: #ff9ec4; --code-bg: #221f27; --card: #1c1a21;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; padding: 18px 16px 96px;
+    background: var(--bg); color: var(--fg);
+    font: 17px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC",
+          "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    word-wrap: break-word;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1, h2, h3, h4 { line-height: 1.35; margin: 1.6em 0 .6em; }
+  h1 { font-size: 1.55em; margin-top: .2em; }
+  h2 { font-size: 1.28em; padding-left: 10px; border-left: 4px solid var(--accent); }
+  h3 { font-size: 1.1em; color: var(--accent); }
+  h4 { font-size: 1em; }
+  p, li { margin: .55em 0; }
+  a { color: var(--accent); text-decoration: none; }
+  ul, ol { padding-left: 1.35em; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  blockquote {
+    margin: 1em 0; padding: .7em 1em; color: var(--muted);
+    background: var(--card); border-left: 3px solid var(--line); border-radius: 8px;
+  }
+  blockquote p { margin: .3em 0; }
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: .88em; background: var(--code-bg); padding: .12em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); padding: 12px 14px; border-radius: 10px;
+    overflow-x: auto; font-size: 13px; line-height: 1.6; -webkit-overflow-scrolling: touch;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; white-space: pre; }
+  /* 表格：手机上允许横向滑动，别把页面撑破 */
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 1em 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); white-space: nowrap; }
+  img { max-width: 100%; height: auto; }
+  #totop {
+    position: fixed; right: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--card); color: var(--accent); font-size: 19px; line-height: 42px;
+    text-align: center; text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.12);
+  }
+</style>
+</head>
+<body>
+<main>
+<h1 id="昔涟-待修问题清单">昔涟 · 待修问题清单</h1>
+<blockquote>
+<p>更新于 2026-10-28 · 基于当前这版代码（桌面版）
+原则：<strong>只记“有证据的”问题</strong>——每条都标了代码位置或日志证据，不写猜测。</p>
+<p>你现在选择“保持现状不动代码”，所以这份清单的作用是：<strong>等你哪天想改，照着做就行。</strong></p>
+</blockquote>
+<hr />
+<h2 id="总表按性价比排序">总表（按性价比排序）</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>问题</th>
+<th>位置</th>
+<th>影响</th>
+<th>成本</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0-1</strong></td>
+<td>检索第三道闸门是<strong>死分支</strong></td>
+<td><code>memory_rag.py</code> 的 <code>_query</code></td>
+<td>“想不起来”的一个隐藏原因</td>
+<td>改 1 行</td>
+<td>低</td>
+</tr>
+<tr>
+<td><strong>P0-2</strong></td>
+<td><code>facts.json</code> 是<strong>死文件</strong>，但写着“每次对话都会注入”</td>
+<td>根目录 <code>facts.json</code></td>
+<td>改它没用，误导</td>
+<td>改名/删</td>
+<td>零</td>
+</tr>
+<tr>
+<td><strong>P0-3</strong></td>
+<td><code>seen</code> 列表只增不减</td>
+<td><code>curiosity_state.json</code></td>
+<td>长期变大、读写变慢</td>
+<td>十几行</td>
+<td>低</td>
+</tr>
+<tr>
+<td><strong>P1-1</strong></td>
+<td>英文被逗号切碎</td>
+<td><code>tts_local.py</code> <code>sanitize_for_tts</code></td>
+<td>英文歌名/单词念糊</td>
+<td>3 行</td>
+<td>低</td>
+</tr>
+<tr>
+<td><strong>P1-2</strong></td>
+<td>语音 &gt;300 字静默截断</td>
+<td><code>tts_local.py</code> <code>synthesize</code></td>
+<td>长回复念一半停住</td>
+<td>5 行</td>
+<td>低</td>
+</tr>
+<tr>
+<td><strong>P1-3</strong></td>
+<td><code>auto</code> 路由导致音色切换</td>
+<td><code>app.py</code> <code>play_voice</code></td>
+<td>同段对话两种声音</td>
+<td>1 行</td>
+<td>中（要配合 P1-2）</td>
+</tr>
+<tr>
+<td><strong>P2-1</strong></td>
+<td>两处同时写 JSON 会丢更新</td>
+<td><code>config.save_json</code> + 各 state</td>
+<td>少记一次（多分享一篇）</td>
+<td>20~30 行</td>
+<td>中</td>
+</tr>
+<tr>
+<td><strong>P2-2</strong></td>
+<td>桌面版与接口版是<strong>两份流程</strong></td>
+<td><code>app.py</code> vs <code>chat_service.py</code></td>
+<td>改一处不会两处生效</td>
+<td>大</td>
+<td>中</td>
+</tr>
+<tr>
+<td><strong>P2-3</strong></td>
+<td>卡 1 / 卡 2 有约 500~700 字重复</td>
+<td><code>context_builder.py</code> / <code>agent.py</code></td>
+<td>多付 token、指令冗长</td>
+<td>中</td>
+<td>中（改人设）</td>
+</tr>
+<tr>
+<td><strong>P3-1</strong></td>
+<td>逐句合成时每句独立选风格</td>
+<td><code>tts_local.py</code> <code>_synth_segment_once</code></td>
+<td>句间音色/语速跳</td>
+<td>3 行</td>
+<td>低</td>
+</tr>
+<tr>
+<td><strong>P3-2</strong></td>
+<td>语音时长下限可能误报</td>
+<td><code>tts_local.py</code>（0.132 秒/字）</td>
+<td>误判→回退云端→音色突变</td>
+<td>待验证</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>P3-3</strong></td>
+<td>WAL 曾达 4 MB（主库 176 KB）</td>
+<td><code>sessions.db-wal</code></td>
+<td>备份易漏、打开变慢</td>
+<td>手动一次</td>
+<td>零</td>
+</tr>
+<tr>
+<td><strong>P3-4</strong></td>
+<td>TTS 服务重复启动（端口占用）</td>
+<td><code>logs/tts_server.log</code> 的 <code>10048</code></td>
+<td>无害，但日志膨胀</td>
+<td>小</td>
+<td>低</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="p0-1｜检索的第三道闸门是死代码最值得改的一条">P0-1｜检索的第三道闸门是死代码（最值得改的一条）</h2>
+<p><strong>位置</strong>：<code>memory_rag.py</code> 的 <code>_query</code></p>
+<p><strong>证据</strong>：</p>
+<pre><code class="language-python">if dist &lt;= 0.95:
+    strong.append((doc_text, dist))
+    continue
+if entities_in_query and any(e in doc_text for e in entities_in_query):
+    strong.append((doc_text, dist))
+    continue
+if dist &lt;= 0.95 and _lexical_overlap(query, doc_text) &gt;= 1:   # ← 永远走不到
+    strong.append((doc_text, dist))
+</code></pre>
+<p>上面第一道已经把 <code>dist &lt;= 0.95</code> 全收了，第三道条件里又有 <code>dist &lt;= 0.95</code>，<strong>所以它永远不会执行</strong>。注释里写的“要求距离 ≤1.05 且至少 1 个共同双字”并没有真正生效。</p>
+<p><strong>影响</strong>：查询里<strong>没有实体词</strong>时（比如“你还记得上次那个吗”），只有 <code>≤0.95</code> 的卡片能进来；那些 0.95~1.05 之间、只是“说法不同”的中等相关卡片被整体丢掉。这是“她有时明显该想起来却没记起来”的一个具体机制。</p>
+<p><strong>修法</strong>：把第三道的 <code>dist &lt;= 0.95</code> 改成 <code>dist &lt;= 1.05</code>。</p>
+<p><strong>怎么验</strong>：改完重启 → 问几句“你还记得…”，看侧边栏「记忆状态」里的命中数是否变多。</p>
+<hr />
+<h2 id="p0-2｜factsjson-是死文件">P0-2｜<code>facts.json</code> 是死文件</h2>
+<p><strong>证据</strong>：<code>facts.json</code> 开头写着</p>
+<blockquote>
+<p>“每次对话都会原样注入给她，优先级高于她的临场发挥。改完重启即可生效”</p>
+</blockquote>
+<p>但我搜了整个代码库（所有 <code>*.py</code>），<strong>没有任何一处读 <code>facts.json</code></strong>。真正注入的是 SQLite 的 <code>facts</code> 表（prompt 里的 <code>&lt;partner_facts&gt;</code> 段，由 <code>store.list_facts</code> 提供）。</p>
+<p><strong>影响</strong>：按它的示例填“伙伴的生日”，她永远不会知道。你以为改了人设，其实改了个没人看的文件。</p>
+<p><strong>修法</strong>：改名 <code>facts.json.example</code>（保留当模板），或直接删。</p>
+<p><strong>想真的加事实</strong>：在对话里直接说（她随手记进表），或用侧边栏「她记得的事」。</p>
+<hr />
+<h2 id="p0-3｜seen-列表只增不减">P0-3｜<code>seen</code> 列表只增不减</h2>
+<p><strong>位置</strong>：<code>curiosity_state.json</code> 的 <code>seen</code> 字段（目前已经 80 条 URL）</p>
+<p><strong>证据</strong>：<code>curiosity.py</code> 每次逛完都 <code>list(set(seen) | {url})</code>，<strong>没有任何截断</strong>。对比之下 <code>curiosity_items.json</code> 有 <code>[-80:]</code> 截断，<code>callback_state.json</code> 的 <code>used</code> 有 <code>[-30:]</code> 截断——<code>seen</code> 漏了。</p>
+<p><strong>影响</strong>：一年后可能几千条，每次读写都要全量解析（JSON 没有索引）。</p>
+<p><strong>修法</strong>：保留最近 300 条即可：</p>
+<pre><code class="language-python">data[&quot;seen&quot;] = (list(set(data.get(&quot;seen&quot;) or []) | {url}))[-300:]
+</code></pre>
+<hr />
+<h2 id="p1-1｜英文被逗号切碎">P1-1｜英文被逗号切碎</h2>
+<p><strong>位置</strong>：<code>tts_local.py</code> 的 <code>sanitize_for_tts</code></p>
+<pre><code class="language-python">t = re.sub(r&quot;\s+&quot;, &quot;，&quot;, t)   # 空格 → 逗号（对所有文字一视同仁）
+</code></pre>
+<p><code>The Sound of Silence</code> → <code>The，Sound，of，Silence</code>。</p>
+<p><strong>叠加证据</strong>：<code>logs/tts_server.log</code> 里反复出现</p>
+<pre><code>[nltk_data] Error loading cmudict: Security Violation
+[nltk_data] Error loading averaged_perceptron_tagger: Security Violation
+</code></pre>
+<p>英文音素转换本来就缺数据。两者叠加 → 她说英文歌名时最容易念糊。</p>
+<p><strong>修法</strong>：只在<strong>中文字符之间</strong>替换空格：</p>
+<pre><code class="language-python">t = re.sub(r&quot;(?&lt;=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])&quot;, &quot;，&quot;, t)
+</code></pre>
+<p><strong>成本</strong>：1~3 行。<strong>风险</strong>：低（只影响 TTS 文本，不改会话原文）。</p>
+<hr />
+<h2 id="p1-2｜语音超过-300-字会被静默截断">P1-2｜语音超过 300 字会被静默截断</h2>
+<p><strong>位置</strong>：<code>tts_local.py</code> 的 <code>synthesize</code></p>
+<pre><code class="language-python">if len(cleaned) &gt; 300:
+    cleaned = cleaned[:300]
+</code></pre>
+<p><strong>影响</strong>：她平时 1~2 句（≤50 字）不触发；但“情感安慰模式”允许 4~8 句，<strong>一长就被念到 300 字硬停，而且没有任何提示</strong>——听感是“话说一半没了”。</p>
+<p><strong>修法</strong>：按句边界截（<code>split_sentences</code> 已经有了），或分段连续播。</p>
+<p><strong>注意</strong>：这条和 P1-3 必须一起改——只把路由改成 <code>local</code> 而不修这条，会从“换声音”变成“话没念完”。</p>
+<hr />
+<h2 id="p1-3｜auto-路由导致音色中途换人">P1-3｜<code>auto</code> 路由导致音色中途换人</h2>
+<p><strong>位置</strong>：<code>app.py</code> 的 <code>play_voice</code></p>
+<pre><code>文本 &gt; 60 字        → 云端 MiniMax
+本地服务没预热好    → 云端 MiniMax
+否则                → 本地 GPT-SoVITS（她自己的声音）
+</code></pre>
+<p><strong>影响</strong>：同一段对话里，短句是她的声音、稍长就是另一个人的声音。（你说“云端声音不好听”，听到的多半就是这条。）</p>
+<p><strong>修法</strong>：<code>XILIAN_TTS_PROVIDER=local</code>（或在 <code>config.py</code> 改默认值），让长句也走本地逐句合成。</p>
+<p><strong>取舍</strong>：本地失败时——静音+提示（永不听到难听的声音）／仍回退云端（保证有声）。你选了保持现状，所以这条暂不动。</p>
+<hr />
+<h2 id="p2-1｜两处同时写同一个-json-会丢更新">P2-1｜两处同时写同一个 JSON 会丢更新</h2>
+<p><strong>位置</strong>：<code>config.save_json</code>（原子写）+ 各状态模块的“读-改-写”</p>
+<p><strong>证据</strong>：<code>save_json</code> 只保证“不会写出半个文件”（<code>mkstemp</code> + <code>os.replace</code>），<strong>不保证并发</strong>。读出来、改一改、写回去，中间没有锁。</p>
+<p><strong>影响场景</strong>：两个窗口同时点「让她逛一次」；或托盘 <code>care_loop</code> 与页面手动触发同时写 <code>companion_state.json</code>。结果少记一次 → 可能多分享一篇 / 重复关心一次。</p>
+<p><strong>修法</strong>（二选一）：</p>
+<ol>
+<li>把 <code>companion_state</code> / <code>curiosity_state</code> / <code>reading_budget</code> 搬进 SQLite 的 <code>meta</code> 表（表已有、<code>get_meta/set_meta</code> 现成）；</li>
+<li>给 <code>save_json</code> 加文件锁（<code>msvcrt.locking</code>）。</li>
+</ol>
+<p><strong>成本</strong>：各 20~30 行，不改变外部行为。</p>
+<hr />
+<h2 id="p2-2｜桌面版和接口版是两份一轮对话">P2-2｜桌面版和接口版是两份“一轮对话”</h2>
+<p><strong>位置</strong>：<code>app.py</code>（1527 之后）与 <code>chat_service.py</code>（<code>stream_turn</code>）</p>
+<p><strong>影响</strong>：改一处不会两处生效。已知差异：幂等（桌面板没有）、写长期记忆用 <code>display_text</code> vs <code>prompt</code>、流式渲染方式。README 第 9 章也把它列为待办。</p>
+<p><strong>修法</strong>：让桌面版也调 <code>chat_service</code>，差异用参数表达。<strong>成本大、回归风险高</strong>，不建议顺手做。</p>
+<hr />
+<h2 id="p2-3｜卡-1-和卡-2-有约-500700-字重复">P2-3｜卡 1 和卡 2 有约 500~700 字重复</h2>
+<p><strong>证据</strong>：“自称人家 / 称伙伴 / 句尾 ♪ / 绝不傲娇 / 别堆比喻”这几条，在 <code>context_builder.py</code> 的 system 卡和 <code>agent.py</code> 的润色卡里各写了一遍，措辞不同但语义重合。</p>
+<p><strong>影响</strong>：每步多付这段 token；两条指令略有出入时，模型要“折中”，反而更容易摇摆。</p>
+<p><strong>修法</strong>：卡 1 只留“能看见什么/JSON 协议/事实边界”，人格表达全部收到卡 2 + <code>style.md</code>。<strong>风险：中</strong>（属于改人设，要一次只改一处并观察）。</p>
+<hr />
+<h2 id="p3-级观察项暂不动">P3 级（观察项，暂不动）</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>问题</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P3-1</td>
+<td>逐句合成时每句独立选风格</td>
+<td><code>pick_style(seg)</code> 按单句判断 → 一段话里可能前半温柔、后半轻快。整段只选一次会更稳，但少表现力</td>
+</tr>
+<tr>
+<td>P3-2</td>
+<td>语音时长下限可能误报</td>
+<td>下限是 <code>字数 × 0.132 秒</code>（实测 0.22 的 0.6 倍），语速快时可能误判“只念一半”→ 回退云端 → 音色突变</td>
+</tr>
+<tr>
+<td>P3-3</td>
+<td>WAL 曾达 4 MB</td>
+<td>主库只有 176 KB。正常退出会 checkpoint；备份时必须三个文件一起拷</td>
+</tr>
+<tr>
+<td>P3-4</td>
+<td>TTS 服务重复启动</td>
+<td><code>logs/tts_server.log</code> 出现过 <code>ERROR: [Errno 10048] address already in use</code>，无害但日志膨胀（现 317 KB，多为进度条）</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="不建议做的避免过度工程">不建议做的（避免过度工程）</h2>
+<ol>
+<li><strong>不要为了“更聪明”加工具</strong>——工具越多越像管家，越不像人；</li>
+<li><strong>不要无限加卡</strong>——人设靠强规则，不靠字数；现在常驻 6,769 字已占 prompt 七成；</li>
+<li><strong>不要为了“统一”把桌面版和接口版硬合</strong>——收益是维护方便，成本是回归风险，等真要上小程序再说；</li>
+<li><strong>不要在没测量前调检索阈值</strong>——现在的 0.95/1.02/1.05/1.40 是实测出来的，改之前先记命中数。</li>
+</ol>
+<hr />
+<h2 id="如果只改一条">如果只改一条</h2>
+<p><strong>改 P0-1（一行）。</strong> 它直接改善“她想不起来”，改完立刻能验证（命中数），而且不会带来任何新的行为。</p>
+<p><strong>如果改三条</strong>：P0-1 + P0-2（改名）+ P0-3（截断）——全都零行为风险，加起来不到 20 行。</p>
+<p><strong>语音那三条（P1）留到你决定“要不要全本地”时一起做</strong>，因为它们互相依赖：只改路由会让长回复被截断，只改截断还是会被换声音。</p>
+
+</main>
+<a id="totop" href="#top" aria-label="回到顶部">↑</a>
+<script>
+  document.body.id = "top";
+  var t = document.getElementById("totop");
+  t.style.display = "none";
+  addEventListener("scroll", function () {
+    t.style.display = scrollY > 600 ? "block" : "none";
+  }, { passive: true });
+</script>
+</body>
+</html>

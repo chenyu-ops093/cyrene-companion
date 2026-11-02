@@ -67,16 +67,47 @@ def load_legacy_summaries() -> list[dict]:
     return [e for e in (_normalize(x) for x in data) if e["text"]]
 
 
-def summaries_count() -> int:
+def _store():
+    """取会话库（单独抽成函数，方便测试时替换成临时库）。"""
+    from session_store import store
+
+    return store
+
+
+def summaries_count(session_id: str | None = None) -> int:
+    if session_id:
+        try:
+            return _store().count_summaries(session_id)
+        except Exception:
+            return 0
     return len(load_summaries()) + len(load_legacy_summaries())
 
 
-def get_recent_summaries(n: int = 3) -> str:
+def _legacy_entries(n: int, session_id: str | None) -> list[dict]:
+    """旧文件里的中期记忆兜底。
+
+    只在「当前会话还没有自己的总结」时使用，而且仅限：
+    - 非 app 调用（session_id 为空，例如 run_eval.py）；或
+    - 那个由 chat_history.json 迁移过来的默认会话。
+    这样新建的会话不会凭空继承一堆陈旧总结。
+    """
+    try:
+        if session_id and _store().legacy_session_id() != session_id:
+            return []
+        entries = load_summaries() or load_legacy_summaries()
+        return entries[-max(1, int(n)):]
+    except Exception:
+        return []
+
+
+def get_recent_summaries(n: int = 3, session_id: str | None = None) -> str:
     """获取最近 n 条总结，用于注入到 system prompt 中（输出格式与旧版一致）。"""
     try:
-        entries = load_summaries()
+        entries: list[dict] = []
+        if session_id:
+            entries = [{"text": row.get("text", "")} for row in _store().get_summaries(session_id, limit=n)]
         if not entries:
-            entries = load_legacy_summaries()  # 兼容旧数据
+            entries = _legacy_entries(n, session_id)
         if not entries:
             return ""
         recent = entries[-max(1, int(n)):]
@@ -182,20 +213,29 @@ def generate_summary(recent_messages) -> str | None:
         return None
 
 
-def maybe_summarize(messages, every: int | None = None, turn_id: str | None = None) -> dict | None:
-    """每积累若干轮用户对话，自动生成一次中期总结；返回写入的条目或 None。"""
+def maybe_summarize(
+    session_id: str | None,
+    messages=None,
+    every: int | None = None,
+    turn_id: str | None = None,
+) -> dict | None:
+    """每积累若干轮用户对话，自动生成一次中期总结（按会话隔离）。
+
+    水位线改用「消息主键」（covered_message_id）而不是列表下标，
+    所以多会话、切换会话、删除消息都不会串台。
+    """
     try:
         every = int(every or SUMMARY_EVERY_USER_TURNS)
-        if not isinstance(messages, list) or not messages:
+        if not session_id or not isinstance(messages, list) or not messages:
             return None
 
-        state = load_state()
-        covered = state.get("covered_index")
-        covered = int(covered) if isinstance(covered, (int, float)) else 0
-        if covered > len(messages) or covered < 0:
-            covered = 0  # 历史被清空过，重新开始
-
-        pending = [m for m in messages[covered:] if isinstance(m, dict)]
+        store = _store()
+        covered = store.last_covered_message_id(session_id)
+        pending = [
+            m
+            for m in messages
+            if isinstance(m, dict) and int(m.get("id") or 0) > covered
+        ]
         user_turns = sum(1 for m in pending if m.get("role") == "user")
         if user_turns < max(2, every):
             return None
@@ -204,29 +244,19 @@ def maybe_summarize(messages, every: int | None = None, turn_id: str | None = No
         if not text:
             return None
 
+        covered_id = max(int(m.get("id") or 0) for m in pending)
+        if not store.add_summary(session_id, text, covered_id, turn_id=turn_id):
+            return None
+
         entry = {
             "ts": _now(),
             "turn_id": turn_id,
             "text": text,
             "messages": len(pending),
             "user_turns": user_turns,
+            "covered_message_id": covered_id,
         }
-        entries = config.load_json(config.SUMMARY_LOG_FILE, [])
-        if not isinstance(entries, list):
-            entries = []
-        entries.append(entry)
-        ok = config.save_json(config.SUMMARY_LOG_FILE, entries[-200:])
-        if not ok:
-            return None
-
-        save_state(
-            {
-                "covered_index": len(messages),
-                "last_summary_ts": entry["ts"],
-                "last_summary_turn_id": turn_id,
-            }
-        )
-        config.get_logger().info("已生成中期记忆：%s", re.sub(r"\s+", " ", text)[:60])
+        config.get_logger().info("已生成中期记忆（会话 %s）：%s", session_id, re.sub(r"\s+", " ", text)[:60])
         return entry
     except Exception as exc:
         config.get_logger().warning("生成中期记忆失败：%s", exc)

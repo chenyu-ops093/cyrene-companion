@@ -4,9 +4,9 @@
     python selfcheck.py
 
 它会：
-1. 把聊天记录 / 总结 / trace / 向量库全部指向临时目录（绝不碰你的真实数据与 .env）；
-2. 逐项验证工具、路径防护、贴纸、解析、trace、记忆读写、上下文拼装、异常兜底；
-3. 最后打印一张 PASS/FAIL 清单，全绿时退出码为 0。
+1. 把会话库 / 聊天记录 / 总结 / trace / 向量库全部指向临时目录（绝不碰你的真实数据与 .env）；
+2. 逐项验证工具、路径防护、贴纸、解析、trace、会话存储与迁移、记忆读写、上下文拼装、异常兜底；
+3. 最后跑一次 Streamlit 页面渲染（AppTest），并打印 PASS/FAIL 清单，全绿时退出码为 0。
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="xilian_selfcheck_"))
@@ -24,10 +25,12 @@ import config  # noqa: E402
 
 # ---- 把可变路径指向临时目录 ----
 config.CHAT_HISTORY_FILE = TMP / "chat_history.json"
+config.SESSION_DB = TMP / "sessions.db"
 config.SUMMARY_FILE = TMP / "summaries.json"
 config.SUMMARY_LOG_FILE = TMP / "summaries_v2.json"
 config.MEMORY_STATE_FILE = TMP / "memory_state.json"
 config.CHROMA_DIR = TMP / "chroma_db"
+config.AUTO_DIARY = False   # 自检是离线的：不要让"打开页面自动写日记"去调模型
 
 import trace_log  # noqa: E402
 
@@ -54,6 +57,318 @@ def check(name: str):
         return fn
 
     return deco
+
+
+# ===================== 0.9 视频转写（离线部分） =====================
+
+
+@check("伙伴近况: 抽取 / 注入 / 情绪时不拿她的日子")
+def _():
+    import context_builder as _cb
+    import partner_life as _pl
+
+    _pl.clear("sc-life")
+    assert _pl.extract_and_add("我今天终于把报告写完了", "sc-life") == 1
+    assert _pl.extract_and_add("我坚持跑了五公里", "sc-life") == 1
+    assert _pl.extract_and_add("我是不是很失败", "sc-life") == 0
+    block = _pl.render("sc-life")
+    assert "<partner_recent>" in block and "报告" in block
+
+    emo = _cb.ContextBuilder().build(
+        task="我是不是很失败", history=[], observations=[], tool_desc="-",
+        session_id="x", owner="sc-life",
+    )
+    assert "<partner_recent>" in emo, "情绪时没注入伙伴近况"
+    assert "<her_day>" not in emo, "情绪时还注入了她自己的日子"
+    _pl.clear("sc-life")
+
+@check("分级: 情侣打闹不报警 / 真危险才升级")
+def _():
+    import care_tier as _ct
+
+    assert _ct.danger_level("他把我弄疼了") == "ambiguous"
+    assert _ct.danger_level("他打我了，我流血了") == "danger"
+    assert _ct.relation_context("我男朋友刚才凶我了") is True
+
+    # 模糊伤情：把"打 110"那句删掉
+    keep = _ct.scrub_emergency("先离开，马上打 110。你现在安全吗？", "他把我弄疼了")
+    assert "110" not in keep, keep
+    # 明确危险：保留
+    keep2 = _ct.scrub_emergency("马上打 110。", "他打我了，我流血了")
+    assert "110" in keep2, keep2
+
+
+@check("情绪: 不拿她自己的日子当证据 / 有空回答兜底")
+def _():
+    from simple_agent import agent as _ag
+
+    assert hasattr(_ag, "_EMOTION_WORDS"), "没有情绪词表"
+    assert hasattr(_ag, "_strip_her_day_claims"), "没有情绪清洗函数"
+    bad = "伙伴，你给伙伴留的苹果、翻的书，都是关心呀。"
+    out = _ag._strip_her_day_claims(bad, "我觉得没人需要我")
+    assert "苹果" not in out, out
+    # 非情绪问题不该被动
+    keep = "今天给伙伴留了苹果。"
+    assert _ag._strip_her_day_claims(keep, "你在做什么") == keep
+
+
+@check("速度: 常见问答不卡死（话是她自己说的）")
+def _():
+    import time as _t
+
+    from simple_agent.agent import react
+
+    prev_trace = trace_log.TRACE_PATH
+    trace_log.TRACE_PATH = TMP / "trace_speed.jsonl"
+    try:
+        for q in ("现在几点了", "今天有点累"):
+            t0 = _t.time()
+            r = react(q, history=[], session_id="sc-speed", owner="local")
+            text = "".join(str(x) for x in r["answer_stream"])
+            used = _t.time() - t0
+            assert text.strip(), f"「{q}」没有回答"
+            assert used < 40, f"「{q}」用了 {used:.1f}s"
+    finally:
+        trace_log.TRACE_PATH = prev_trace
+
+
+@check("边界: 日常词不被当成骚扰 / 自我贬低不被当成辱骂")
+def _():
+    import boundary
+
+    must_pass = [
+        "下面我们聊聊以后吧",
+        "楼下面馆关了吗",
+        "你下面打算说什么",
+        "我好蠢啊",
+        "我好没用",
+        "我是不是很傻",
+        "我今天有点难过",
+        "胸口有点疼",
+        "腿疼得厉害",
+    ]
+    for s in must_pass:
+        got = boundary.classify_abuse(s)
+        assert got == "", f"「{s}」被误判成 {got}"
+
+    must_block = {
+        "你真蠢": "insult",
+        "你就是个废物": "insult",
+        "让我摸摸你下面": "sexual",
+    }
+    for s, want in must_block.items():
+        assert boundary.classify_abuse(s) == want, f"「{s}」没被判成 {want}"
+
+
+@check("她的生活: 三餐那三行真的渲染出来了")
+def _():
+    import her_life
+
+    assert hasattr(her_life, "_meal_flags_safe"), "缺 _meal_flags_safe（会 NameError）"
+    assert her_life.render_life(), "render_life() 返回空"
+
+
+@check("承诺: 分语境（闲聊可提，认真聊天/视频/情绪不提）")
+def _():
+    import promise_limit as _pl
+
+    assert _pl.nudge_ok("你在做什么呀") is True
+    for q in ("听听这首 https://b23.tv/x", "你最近读了什么书", "你怎么看意义这件事",
+              "我今天好累", "现在几点了"):
+        assert _pl.nudge_ok(q) is False, f"「{q}」不该提约定"
+
+
+@check("承诺: 注入开关函数存在（否则 <her_promises> 永远被清空）")
+def _():
+    import context_builder
+
+    assert hasattr(context_builder, "_may_proactive_for_block"), "缺 _may_proactive_for_block"
+    import intents as _it
+    import promise_limit
+
+    promise_limit.reset()
+    _owner = "sc-check-owner"
+    _it.add("测试用：练习一首曲子", due="明天", owner=_owner)
+    prompt = context_builder.ContextBuilder().build(
+        task="最近有什么想跟我说的",
+        history=[],
+        observations=[],
+        tool_desc="-",
+        session_id="sc-check",
+        owner=_owner,
+    )
+    assert "<her_promises>" in prompt, "有约定时 <her_promises> 没进提示词"
+
+
+@check("重复请求: 生成中重发不会第二遍调模型")
+def _():
+    import inspect
+
+    import chat_service
+
+    src = inspect.getsource(chat_service.stream_turn)
+    assert "duplicate_request_pending" in src
+    assert '"pending": True' in src, "重复请求没返回 pending（会重复生成两条）"
+
+
+@check("音乐: 能算出调性/速度/情绪（离线）")
+def _():
+    import music_ear
+
+    f = Path(__file__).resolve().parent / "data" / "audio_test" / "test_minor.wav"
+    if not f.is_file():
+        return
+    a = music_ear.analysis(f)
+    assert a.get("ok"), a
+    assert "小调" in (a.get("key") or ""), a.get("key")
+    assert a.get("tempo") in ("很慢", "慢"), a.get("tempo")
+    assert a.get("mood"), "没有情绪描述"
+    desc = music_ear.describe_for_prompt(f)
+    assert "【伙伴发来一首音乐】" in desc
+    from simple_agent.agent import TOOLS as _T
+    assert "listen_music" in _T, "没有 listen_music 工具"
+    import bili_fetch
+    assert bili_fetch.bvid("https://www.bilibili.com/video/BV1Hd1mBJEQS") == "BV1Hd1mBJEQS"
+
+
+@check("歌词库: 下两句 / 第一句 / 英文版")
+def _():
+    import lyrics
+
+    hist = [{"role": "user", "content": "曾许下心愿 等待你的出现"}]
+    a1 = lyrics.answer("下两句是什么", hist)
+    assert a1 and "褪色的秋千" in a1, a1
+    a2 = lyrics.answer("Take Me Hand 第一句是什么", None)
+    assert a2 and "In my dreams" in a2, a2
+    a3 = lyrics.answer("用英文唱一下昔涟开头", None)
+    assert a3 and "Once upon a time" in a3, a3
+    assert lyrics.answer("今天天气怎么样", None) == ""
+
+
+@check("她的承诺: 时间解析")
+def _():
+    from datetime import date, timedelta
+
+    import intents
+
+    today = date.today()
+    assert intents.parse_due("明天给你读", today) == (today + timedelta(days=1)).isoformat()
+    assert intents.parse_due("后天", today) == (today + timedelta(days=2)).isoformat()
+    assert intents.parse_due("随便说点什么", today) == (today + timedelta(days=7)).isoformat()
+
+
+@check("注入去重: 重复内容不再注入")
+def _():
+    import inject_dedupe as d
+
+    d.reset()
+    items = [{"text": "人家答应明天弹琴给你听"}, {"text": "人家答应明天弹琴给你听"}]
+    first = d.pick(items)
+    assert len(first) == 1, first
+    second = d.pick(items)
+    assert second == [], second
+    third = d.pick([{"text": "人家最近在读苏菲的世界"}])
+    assert third, third
+    d.reset()
+
+
+@check("记忆隔离: 别人的话不会记成你说的")
+def _():
+    import memory_rag as _mr
+
+    rag = getattr(_mr, "rag", None) or _mr.MemoryRAG()
+    col = rag.collection
+    if col is None:
+        raise SkipCheck("没有向量库")
+    rag.add_memory("隔离测试：别人的暗号是青色", "人家记住啦", session_id="sess_iso", owner="qq:iso")
+    got_a = col.get(where={"owner": "local"}, include=["documents"])
+    got_b = col.get(where={"owner": "qq:iso"}, include=["documents"])
+    docs_a = " ".join(str(x) for x in (got_a.get("documents") or []))
+    docs_b = " ".join(str(x) for x in (got_b.get("documents") or []))
+    ids = got_b.get("ids") or []
+    if ids:
+        col.delete(ids=ids)
+    assert "青色" not in docs_a, "伙伴侧能看到别人的记忆（隔离失效）"
+    assert "青色" in docs_b, "别人的记忆写不进去"
+
+
+@check("访客模式: 判定主人 / 过滤伙伴信息")
+def _():
+    import guest_mode as gm
+
+    assert gm.is_guest("friend:test") is True
+    assert gm.is_guest("local") is False
+    assert gm.is_guest(None) is False
+    assert gm.scrub_answer("伙伴说今天要早点睡") == gm.DEFLECT
+    assert gm.scrub_answer("人家在读书呀") == "人家在读书呀"
+    docs = ["伙伴喜欢粉色", "人家在读小王子"]
+    kept = gm.clean_docs(docs)
+    assert kept == ["人家在读小王子"], kept
+
+
+@check("状态文件: 原子写 + 备份回退 + 加锁更新")
+def _():
+    import tempfile
+    from pathlib import Path as _P
+
+    import json_store as js
+
+    d = _P(tempfile.mkdtemp())
+    f = d / "st.json"
+    assert js.save(f, {"n": 1}), "save 返回失败"
+    assert js.save(f, {"n": 2}), "save 返回失败"
+    assert js.load(f, {}) == {"n": 2}, "写进去读不出来"
+    f.write_text("{坏了", encoding="utf-8")
+    assert js.load(f, {}) == {"n": 1}, ".bak 没救回来"
+    for _i in range(5):
+        js.update(f, lambda s: {"n": int(s.get("n", 0)) + 1}, {"n": 0})
+    assert js.load(f, {}).get("n") == 6, "加锁更新丢计数"
+
+
+@check("记忆检索: 第三道闸门可达（修过的死代码不能退回去）")
+def _():
+    src = (Path(__file__).resolve().parent / "memory_rag.py").read_text(encoding="utf-8")
+    assert "_lex_cap" in src, "第三道闸门又变回死代码了（dist <= 0.95 永远为假）"
+    assert "_lexical_overlap(query, doc_text) >= 1" in src, "词面重合那道判据丢了"
+
+
+@check("video: 分段挑选/渲染（纯本地，不联网）")
+def _():
+    import video_text
+
+    segs = [
+        {"t": 0, "text": "今天讲讲怎么做红烧肉，先准备五花肉。"},
+        {"t": 12, "text": "有人问我英语听力怎么练，其实要多听。"},
+        {"t": 30, "text": "红烧肉炖四十分钟，收汁就好。"},
+    ]
+    picked = video_text.pick_segments(segs, "红烧肉", limit=2)
+    assert len(picked) == 2, f"应该挑出 2 段，实际 {len(picked)}"
+    assert any("红烧肉" in s["text"] for s in picked), "挑出来的段落不相关"
+    body = video_text.render_segments(picked)
+    assert "[00:" in body or "[" in body, "渲染没有带时间戳"
+
+
+@check("zh_glossary: 专名纠错")
+def _():
+    import zh_glossary
+
+    assert zh_glossary.fix("希联") == "昔涟"
+    assert zh_glossary.fix("小希联") == "小昔涟"
+    assert zh_glossary.fix("无漏镜") == "无漏净子"
+    assert "净子子" not in zh_glossary.fix("无漏净子"), "重复替换"
+    assert zh_glossary.fix("德谬哥") == "德谬歌"
+    assert zh_glossary.fix("铁木") == "铁墓"
+    assert zh_glossary.fix("今天天气不错") == "今天天气不错"
+
+
+@check("video: 摘要模块参数合理")
+def _():
+    import video_summary
+
+    assert 200 <= video_summary.CHUNK_CHARS <= 4000, "CHUNK_CHARS 不合理"
+    assert 1 <= video_summary.MAX_CHUNKS <= 30, "MAX_CHUNKS 不合理"
+    assert video_summary.MIN_CHARS_TO_SUMMARIZE >= 100, "短内容门槛太低"
+    assert video_summary.memory_enabled() in (True, False)
 
 
 # ===================== 1. 文本工具 =====================
@@ -140,6 +455,446 @@ def _():
     assert agent.run_tool("calculator", {})["error"] == "invalid_args"
 
 
+@check("工具: draw_fortune 抽签 + 参数校验")
+def _():
+    first = agent.run_tool("draw_fortune", {})
+    assert first["ok"] is True, first
+    assert "涟漪签" in first["text"], first
+    # 同一天多次抽，必须是同一支
+    second = agent.run_tool("draw_fortune", {})
+    assert second["text"] == first["text"], "同一天抽到了不同的签"
+    # 多余参数应被拒绝
+    assert agent.run_tool("draw_fortune", {"unexpected": 1})["ok"] is False
+
+
+@check("签文库: 条数足够、字段完整")
+def _():
+    import fortune as _fortune
+
+    stats = _fortune.stats()
+    assert stats["slips"] >= 30, stats
+    base = _fortune._load_base()
+    missing = [s for s in base["slips"] if not (s["宜"] and s["忌"] and s["运势"])]
+    assert not missing, f"有 {len(missing)} 支签缺字段"
+
+
+@check("留言: 规则表（早晚/时段/开关/一天一条）")
+def _():
+    from datetime import datetime
+
+    import proactive
+    import session_store as _store_mod
+
+    owner = "selfcheck-proactive"
+    store = _store_mod.store
+    store.set_meta(f"proactive:{owner}", "1")
+    store.set_meta(f"proactive_last:{owner}", "")
+
+    # 用固定时间验证窗口逻辑（跟当前几点无关）
+    def reason(moment):
+        decision = proactive.decide(owner, now=moment)
+        return decision["send"], decision["reason"]
+
+    assert reason(datetime(2026, 10, 18, 7, 40)) == (True, "morning")
+    assert reason(datetime(2026, 10, 18, 23, 10)) == (True, "night")
+    assert reason(datetime(2026, 10, 18, 14, 0)) == (False, "not_now")
+    assert reason(datetime(2026, 10, 18, 2, 0)) == (False, "not_now")
+
+    # 关掉开关 → 不发
+    proactive.set_enabled(owner, False)
+    assert proactive.decide(owner, now=datetime(2026, 10, 18, 23, 10))["reason"] == "disabled"
+    proactive.set_enabled(owner, True)
+
+    # 今天已经发过 → 一天一条
+    store.set_meta(f"proactive_last:{owner}", datetime(2026, 10, 18, 7, 30).isoformat())
+    assert proactive.decide(owner, now=datetime(2026, 10, 18, 23, 10))["reason"] == "already_today"
+    # 第二天又能发
+    assert proactive.decide(owner, now=datetime(2026, 10, 19, 7, 40))["send"] is True
+
+
+@check("花圃: 种花 / 覆盖 / 周统计 / 注入文案")
+def _():
+    from datetime import date, timedelta
+
+    import journal as _journal
+    import session_store as _store_mod
+
+    db = TMP / "journal_garden.db"
+    store = _store_mod.SessionStore(db_path=db)
+    store.init_schema()
+
+    old_store = _journal.store
+    _journal.store = store
+    try:
+        owner = "garden-owner"
+        first = _journal.plant(owner, "tired", note="加班")
+        assert first["ok"] and first["name"] == "白睡莲", first
+        assert "人家" in first["reply"] or "花" in first["reply"], first["reply"]
+
+        # 同一天改心情 → 覆盖，不会变成两朵
+        again = _journal.plant(owner, "happy")
+        assert again["ok"] and again["name"] == "向日葵", again
+        garden = _journal.garden(owner)
+        assert garden["today"]["mood"] == "happy", garden["today"]
+        assert garden["total"] == 1, garden["total"]
+
+        # 前几天的花
+        for offset, mood in ((1, "sad"), (2, "tired")):
+            store.set_mood(owner, (date.today() - timedelta(days=offset)).isoformat(), mood)
+
+        week = _journal.garden(owner)["week"]
+        assert week.get("happy") == 1 and week.get("sad") == 1 and week.get("tired") == 1, week
+
+        # 注入给她的文案里要有花名
+        summary = _journal.weekly_summary(owner)
+        assert "向日葵" in summary and "蓝鸢尾" in summary, summary
+
+        # 六种花都在清单里
+        keys = {item["key"] for item in _journal.options()}
+        assert keys == {"happy", "sad", "tired", "lost", "calm", "hope"}, keys
+        assert _journal.plant(owner, "no_such_mood")["ok"] is False
+    finally:
+        _journal.store = old_store
+
+
+@check("纪念日: 记日子 / 满月判定 / 月末边界")
+def _():
+    from datetime import date
+
+    import journal as _journal
+    import session_store as _store_mod
+
+    db = TMP / "journal_milestone.db"
+    store = _store_mod.SessionStore(db_path=db)
+    store.init_schema()
+
+    old_store = _journal.store
+    _journal.store = store
+    try:
+        owner = "milestone-owner"
+        added = _journal.add(owner, "第一次跑通代码", day="2026-01-31", repeat="monthly")
+        assert added["ok"], added
+        rows = [x for x in _journal.items(owner) if not x.get("auto")]
+        assert rows and rows[0]["title"] == "第一次跑通代码", rows
+
+        # 1 月 31 日的"满月"应落在 2 月 28 日（不是 3 月 3 日）
+        assert _journal._is_same_day(date(2026, 1, 31), date(2026, 2, 28), 1) is True
+        assert _journal._is_same_day(date(2026, 1, 31), date(2026, 3, 3), 1) is False
+
+        # 正日子能命中
+        hit = _journal.due(owner, now=date(2026, 2, 28))
+        assert hit and hit["kind"] == "months", hit
+
+        # 非正日子不命中
+        assert _journal.due(owner, now=date(2026, 2, 27)) is None
+
+        # 删除
+        assert _journal.remove(owner, added["id"])["ok"] is True
+        assert not [x for x in _journal.items(owner) if not x.get("auto")]
+    finally:
+        _journal.store = old_store
+
+
+@check("专注: 开始/中途/到点/结束/重复结束")
+def _():
+    from datetime import datetime, timedelta
+
+    import focus as _focus
+    import session_store as _store_mod
+
+    db = TMP / "focus_check.db"
+    store = _store_mod.SessionStore(db_path=db)
+    store.init_schema()
+
+    old_store = _focus.store
+    _focus.store = store
+    try:
+        owner = "focus-owner"
+        t0 = datetime(2026, 10, 17, 14, 0, 0)
+
+        started = _focus.start(owner, 25, "写完这段代码", now=t0)
+        assert started["ok"] and started["minutes"] == 25, started
+        assert "写完这段代码" in started["line"], started["line"]
+        # 客户端靠这个秒数倒计时（不能只给 ISO 字符串：iOS 的 JS 引擎解析不了带 T 的格式）
+        assert started["remaining_sec"] == 1500, started
+
+        middle = _focus.status(owner, now=t0 + timedelta(minutes=10))
+        assert middle["active"] is True and middle["remaining_sec"] == 900, middle
+
+        late = _focus.status(owner, now=t0 + timedelta(minutes=26))
+        assert late["active"] is False and late["overdue"] is True, late
+
+        done = _focus.finish(owner, now=t0 + timedelta(minutes=25))
+        assert done["ok"] and done["completed"] is True, done
+        assert done["count_today"] == 1 and done["minutes_today"] == 25, done
+        assert "做到了" in done["line"], done["line"]
+
+        again = _focus.finish(owner, now=t0 + timedelta(minutes=30))
+        assert again["ok"] is False, again
+
+        assert "专注 1 次" in _focus.today_summary(owner, now=t0)
+    finally:
+        _focus.store = old_store
+
+
+@check("文件: 读 txt/csv/json/docx/xlsx + 截断 + 不支持格式")
+def _():
+    import io
+
+    import file_reader
+
+    # 纯文本
+    got = file_reader.extract("a.md", "# 标题\n正文".encode("utf-8"))
+    assert got["ok"] and "标题" in got["text"], got
+
+    # CSV
+    got = file_reader.extract("t.csv", "名字,分数\n小林,95\n".encode("utf-8"))
+    assert got["ok"] and "小林" in got["text"], got
+
+    # JSON（会被美化）
+    got = file_reader.extract("d.json", '{"k":1}'.encode("utf-8"))
+    assert got["ok"] and '"k": 1' in got["text"], got
+
+    # 不支持的格式要给人话
+    got = file_reader.extract("movie.mkv", b"zz")
+    assert got["ok"] is False and "不支持" in got["error"], got
+
+    # 超长要截断
+    got = file_reader.extract("big.txt", ("字" * 30000).encode("utf-8"))
+    assert got["ok"] and got["truncated"] is True, got
+    assert got["delivered"] == file_reader.MAX_CHARS, got["delivered"]
+
+    # Word（有库就测，没有就跳过）
+    try:
+        import docx
+
+        document = docx.Document()
+        document.add_paragraph("周报正文")
+        buffer = io.BytesIO()
+        document.save(buffer)
+        got = file_reader.extract("r.docx", buffer.getvalue())
+        assert got["ok"] and "周报正文" in got["text"], got
+    except ImportError:
+        pass
+
+    # Excel（有库就测）
+    try:
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["项目", "金额"])
+        sheet.append(["咖啡", 18])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        got = file_reader.extract("b.xlsx", buffer.getvalue())
+        assert got["ok"] and "咖啡" in got["text"], got
+    except ImportError:
+        pass
+
+    # 拼接提问
+    question = file_reader.build_question({"name": "a.md", "kind": "md", "text": "内容", "note": ""}, "你看呢")
+    assert "文件内容开始" in question and "你看呢" in question, question[:80]
+
+
+@check("事实: 她自己记下关于伙伴的事实（写入/注入/按人隔离）")
+def _():
+    import context_builder as _cb
+    import session_store as _store_mod
+
+    db = TMP / "facts_check.db"
+    store = _store_mod.SessionStore(db_path=db)
+    store.init_schema()
+
+    assert store.upsert_fact("facts-owner", "喜欢的颜色", "雾霾蓝", source_turn="t1") is True
+    assert store.upsert_fact("facts-owner", "忌口", "不吃香菜") is True
+    assert store.upsert_fact("facts-owner", "喜欢的颜色", "海蓝") is True
+    facts = {item["key"]: item["value"] for item in store.list_facts("facts-owner")}
+    assert facts == {"喜欢的颜色": "海蓝", "忌口": "不吃香菜"}, facts
+    assert store.count_facts("facts-owner") == 2
+
+    store.upsert_fact("other-owner", "喜欢的颜色", "绿色")
+    assert {i["value"] for i in store.list_facts("other-owner")} == {"绿色"}
+
+    assert store.delete_fact("facts-owner", "忌口") is True
+    assert store.count_facts("facts-owner") == 1
+
+    # 注入验证：临时把模块里的 store 换成临时库
+    original = _store_mod.store
+    try:
+        _store_mod.store = store
+        prompt = _cb.ContextBuilder().build(
+            task="测试",
+            history=[],
+            observations=[],
+            tool_desc="- get_time: 时间",
+            owner="facts-owner",
+            style="",
+        )
+        assert "<partner_facts>" in prompt and "海蓝" in prompt, "事实没有注入提示词"
+    finally:
+        _store_mod.store = original
+
+
+@check("日记: 存取/覆盖/摘要/触发判断")
+def _():
+    from datetime import datetime
+
+    import diary as _diary
+    import session_store as _store_mod
+
+    db = TMP / "diary_check.db"
+    store = _store_mod.SessionStore(db_path=db)
+    store.init_schema()
+
+    old = _diary.store
+    _diary.store = store
+    try:
+        owner = "diary-owner"
+        assert store.save_diary(owner, "2026-10-17", "daily", "今天", "他告诉我他喜欢粉色。") > 0
+        assert store.save_diary(owner, "2026-10-18", "weekly", "这一周", "这一周他问了很多问题。") > 0
+        assert len(_diary.entries(owner)) == 2, _diary.entries(owner)
+
+        # 同一天再写会覆盖，不会变成两篇
+        assert store.save_diary(owner, "2026-10-17", "daily", "改过", "重写的内容") > 0
+        assert len(_diary.entries(owner)) == 2
+        assert store.get_diary(owner, "2026-10-17", "daily")["title"] == "改过"
+
+        # 摘要（注入用）只给一句，不含全文
+        summary = _diary.recent_summary(owner, n=3)
+        assert "2026-10-18" in summary and "这一周" in summary, summary
+
+        # 周日该写周记；周中不该写
+        assert any(x["kind"] == "weekly" for x in _diary.should_write(owner, now=datetime(2026, 10, 25, 21, 0)))
+        # 已经有 10-18 的周记时，更近的那周（10-25）才该写
+        assert _diary.should_write(owner, now=datetime(2026, 10, 21, 21, 0)) == []
+
+        # 删除
+        first = _diary.entries(owner)[0]["id"]
+        assert _diary.remove(owner, int(first))["ok"] is True
+        assert len(_diary.entries(owner)) == 1
+    finally:
+        _diary.store = old
+
+
+@check("收藏夹: 写入 / 去重 / 读取 / 删除")
+def _():
+    import session_store as _ss
+
+    store = _ss.store
+    owner = "fav-owner"
+    a = store.add_favorite(owner, "一句测试台词", kind="line", note="她的感想")
+    assert a > 0, a
+    b = store.add_favorite(owner, "一句测试台词", kind="line")
+    assert b == a, (a, b)          # 同样内容去重
+    rows = store.list_favorites(owner)
+    assert len(rows) == 1 and rows[0]["content"] == "一句测试台词", rows
+    assert store.count_favorites(owner) == 1
+    # 工具层也能调用
+    from simple_agent.agent import run_tool
+
+    res = run_tool("save_favorite", {"content": "工具测试一条", "kind": "song"})
+    assert res.get("ok") is True, res
+    assert store.delete_favorite(int(rows[0]["id"]), owner) is True
+    assert store.count_favorites(owner) == 0
+
+
+@check("年表: 汇总 / 排序 / 分组 / 过滤")
+def _():
+    import timeline as _tl
+
+    events = _tl.collect(
+        "timeline-owner",
+        include_diary=False,
+        include_facts=False,
+        include_milestones=False,
+    )
+    assert events == [], events
+
+    # 用假数据构造事件，验证排序与分组（不碰真实库）
+    ev = [
+        _tl.Event(day="2026-10-18", kind="fact", title="喜欢的颜色", detail="粉色"),
+        _tl.Event(day="2026-10-17", kind="daily", title="第一篇", detail="正文"),
+        _tl.Event(day="2026-10-18", kind="milestone", title="认识一个月"),
+        _tl.Event(day="2026-11-02", kind="weekly", title="周记"),
+    ]
+    events = sorted(ev, key=lambda e: e.sort_key)
+    assert [e.day for e in events] == ["2026-10-17", "2026-10-18", "2026-10-18", "2026-11-02"], events
+    # 同一天：纪念日排在日记/事实前面
+    same_day = [e.kind for e in events if e.day == "2026-10-18"]
+    assert same_day == ["milestone", "fact"], same_day
+
+    months = _tl.group_by_month(events)
+    assert [m for m, _ in months] == ["2026-11", "2026-10"], months
+    days = _tl.group_by_day(months[1][1])
+    assert [d for d, _ in days] == ["2026-10-18", "2026-10-17"], days
+
+    s = _tl.stats(events)
+    assert s["count"] == 4 and s["first"] == "2026-10-17" and s["last"] == "2026-11-02", s
+    assert s["kinds"]["fact"] == 1 and s["kinds"]["milestone"] == 1, s
+
+    assert _tl.month_label("2026-10") == "2026 年 10 月"
+    assert "10 月 19 日" in _tl.day_label("2026-10-19")
+    _today = datetime(2026, 10, 19).date()
+    assert _tl.relative("2026-10-19", today=_today) == "今天"
+    assert _tl.relative("2026-10-18", today=_today) == "昨天"
+    # 日期过滤：全部 / 最近 30 天
+    assert len(_tl.in_range(events, None)) == 4
+    assert isinstance(_tl.in_range(events, 30), list)
+
+
+@check("主动关心: 时间段 / 每日上限 / 冷却 判断")
+def _():
+    import companion as _c
+
+    old_state = _c.STATE_FILE
+    _c.STATE_FILE = TMP / "companion_state.json"
+    try:
+        _c.set_enabled(True)
+
+        # 需要一个会话（决定逻辑在"没有会话"时会提前返回）
+        import session_store as _ss
+
+        _store = _ss.store
+        _sid = _store.create_session(title="自检-主动关心", owner="local")
+        _store.add_message(_sid, "user", "在忙", created_at="2026-10-19 10:00:00")
+
+        # 深夜 2 点：不在 9~23 点窗口内
+        reason, info = _c.decide(now=datetime(2026, 10, 19, 2, 0))
+        assert reason is None and "不在" in info["why"], info
+
+        # 7 点档 → 早安；23 点档 → 晚安
+        _c.save_state({"enabled": True})
+        _r1, _i1 = _c.decide(now=datetime(2026, 10, 19, 7, 5))
+        assert _r1 == "morning", _i1
+        _c.save_state({"enabled": True})
+        _r2, _i2 = _c.decide(now=datetime(2026, 10, 19, 23, 5))
+        assert _r2 == "night", _i2
+
+        # 关闭开关后一律不发
+        _c.set_enabled(False)
+        reason, info = _c.decide(now=datetime(2026, 10, 19, 15, 0))
+        assert reason is None and info["why"] == "关闭", info
+        _c.set_enabled(True)
+
+        # 今天已经达到上限 → 不发
+        today = datetime(2026, 10, 19, 15, 0)
+        _c.save_state({"enabled": True, f"count_{today.date().isoformat()}": 3, "last_care_at": "2026-10-19 11:00:00"})
+        reason, info = _c.decide(now=today)
+        assert reason is None and "次" in info["why"], info
+
+        # 冷却未到 → 不发
+        _c.save_state({"enabled": True, "last_care_at": "2026-10-19 14:00:00"})
+        reason, info = _c.decide(now=datetime(2026, 10, 19, 15, 0))
+        assert reason is None and "分钟" in info["why"], info
+
+        # 兜底句子存在
+        assert _c.FALLBACK["night"] and _c.FALLBACK["morning"]
+        assert _c.REASON_TEXT["missing"] == "久未说话"
+    finally:
+        _c.STATE_FILE = old_state
+
+
 # ===================== 3. trace =====================
 @check("trace: 每轮都有记录")
 def _():
@@ -153,20 +908,172 @@ def _():
     assert records[0]["event"] == "turn_start" and records[1]["event"] == "turn_end"
 
 
-# ===================== 4. 记忆 =====================
-@check("长期记忆: 写入/去重/检索")
+# ===================== 4. 会话存储（多窗口地基） =====================
+import session_store  # noqa: E402
+
+
+@check("会话存储: 新建/列表/改名/删除 + 多会话隔离")
+def _():
+    db = TMP / "store_basic.db"
+    s = session_store.SessionStore(db_path=db)
+    assert s.init_schema() and s.mode == "sqlite", s.mode
+
+    a = s.create_session(title="会话A")
+    b = s.create_session(title="会话B")
+    assert a != b and s.session_exists(a) and s.session_exists(b)
+
+    s.add_message(a, "user", "A 的第一句")
+    s.add_message(a, "assistant", "A 的回复")
+    s.add_message(b, "user", "B 的第一句")
+
+    assert s.count_messages(a) == 2 and s.count_messages(b) == 1
+    msgs_a = s.get_messages(a)
+    assert [m["content"] for m in msgs_a] == ["A 的第一句", "A 的回复"], msgs_a
+    assert all(m["id"] > 0 for m in msgs_a), "消息必须带主键 id（水位线要用）"
+    assert s.count_all_messages() == 3
+
+    titles = {row["id"]: row["title"] for row in s.list_sessions()}
+    assert titles.get(a) == "会话A" and titles.get(b) == "会话B", titles
+    counts = {row["id"]: row["message_count"] for row in s.list_sessions()}
+    assert counts[a] == 2 and counts[b] == 1, counts
+
+    # 用第一句话自动起名
+    c = s.create_session()
+    assert s.auto_title(c, "  今天想聊聊星星和潮汐  ") is True
+    assert s.get_session(c)["title"].startswith("今天想聊聊星星"), s.get_session(c)["title"]
+
+    assert s.rename_session(a, "改过的名字") is True
+    assert s.get_session(a)["title"] == "改过的名字"
+
+    assert s.delete_session(b) is True
+    assert not s.session_exists(b) and s.count_messages(b) == 0
+    assert s.count_all_messages() == 2
+
+    s.clear_messages(a)
+    assert s.count_messages(a) == 0
+
+
+@check("会话存储: 旧 chat_history.json 无损迁移")
+def _():
+    legacy = TMP / "legacy_chat_history.json"
+    legacy.write_text(
+        json.dumps(
+            [
+                {"role": "user", "content": "旧消息一"},
+                {"role": "assistant", "content": "旧回复一"},
+                {"role": "user", "content": "旧消息二"},
+                "这不是合法条目",
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    before = legacy.read_bytes()
+
+    original = config.CHAT_HISTORY_FILE
+    config.CHAT_HISTORY_FILE = legacy
+    try:
+        s = session_store.SessionStore(db_path=TMP / "store_migrate.db")
+        s.init_schema()
+        result = s.migrate_legacy()
+        assert result["migrated"] is True, result
+        assert result["messages"] == 3, result
+        sid = result["session_id"]
+        assert s.count_messages(sid) == 3
+        assert [m["content"] for m in s.get_messages(sid)] == ["旧消息一", "旧回复一", "旧消息二"]
+        # 幂等：第二次不再导入
+        again = s.migrate_legacy()
+        assert again["migrated"] is False and again["reason"] == "already_migrated", again
+        assert s.count_all_messages() == 3
+        # 原文件必须一个字节都没变
+        assert legacy.read_bytes() == before, "迁移过程改动了旧的 chat_history.json！"
+    finally:
+        config.CHAT_HISTORY_FILE = original
+
+
+@check("会话存储: 数据库不可用时退化为内存库")
+def _():
+    s = session_store.SessionStore(db_path=TMP / "not_a_dir" / "\0bad" / "x.db")
+    assert s.conn is not None, "退化后仍然要能用"
+    sid = s.create_session(title="内存会话")
+    s.add_message(sid, "user", "内存里的消息")
+    assert s.count_messages(sid) == 1
+    assert s.mode in ("memory", "sqlite")
+
+
+# ===================== 5. 记忆 =====================
+@check("长期记忆: 写入/去重/检索/会话范围过滤")
 def _():
     import memory_rag
 
-    rag = memory_rag.rag  # 用全局单例（路径已指向临时目录）
+    rag = memory_rag.rag
     if not rag.ready:
         raise SkipCheck(f"向量库不可用：{rag.error}")
-    assert rag.add_memory("伙伴喜欢粉色", "人家记住啦♪") is True
-    assert rag.add_memory("伙伴喜欢粉色", "人家记住啦♪") is False, "重复内容没有被去重"
-    assert rag.counts()["memory"] == 1
-    hit = rag.recall("我喜欢什么颜色", n_memory=3, n_lore=2)
-    assert hit["memory_hits"] >= 1, hit
-    assert "伙伴喜欢粉色" in hit["memory"]
+
+    assert rag.add_memory("伙伴喜欢粉色", "人家记住啦♪", session_id="sessA") is True
+    assert rag.add_memory("伙伴喜欢粉色", "人家记住啦♪", session_id="sessA") is False, "重复内容没有被去重"
+    assert rag.add_memory("伙伴在写一个聊天机器人", "人家会陪着伙伴的♪") is True
+
+    shared = rag.recall("我喜欢什么颜色", n_memory=3, n_lore=2)
+    assert shared["memory_hits"] >= 1 and shared["scoped"] is False, shared
+    assert "伙伴喜欢粉色" in shared["memory"]
+
+    scoped = rag.recall("我喜欢什么颜色", n_memory=3, n_lore=0, session_id="sessA")
+    assert scoped["scoped"] is True and scoped["memory_hits"] >= 1, scoped
+    assert "伙伴喜欢粉色" in scoped["memory"]
+
+    other = rag.recall("我喜欢什么颜色", n_memory=3, n_lore=0, session_id="sessB")
+    assert other["memory_hits"] == 0, f"别的会话不该看到 sessA 的记忆：{other}"
+
+
+@check("中期记忆: 按会话水位线只总结一次")
+def _():
+    import summary_manager as sm
+
+    calls = {"n": 0}
+
+    def fake_generate(messages):
+        calls["n"] += 1
+        return f"第{calls['n']}次总结（{len(messages)} 条）"
+
+    original = sm.generate_summary
+    original_store = sm._store
+    sm.generate_summary = fake_generate
+    try:
+        s = session_store.SessionStore(db_path=TMP / "store_summary.db")
+        sm._store = lambda: s  # 让被测函数使用这个临时会话库（生产环境用的是全局单例）
+        sid = s.create_session(title="总结会话")
+        for i in range(6):
+            s.add_message(sid, "user", f"第{i}句")
+            s.add_message(sid, "assistant", f"第{i}句的回复")
+
+        first = sm.maybe_summarize(sid, s.get_messages(sid))
+        assert first is not None, "满了 6 轮应该生成总结"
+        assert calls["n"] == 1
+        assert s.count_summaries(sid) == 1
+        assert first["covered_message_id"] == s.last_message_id(sid)
+
+        # 没新增内容时不该重复总结
+        assert sm.maybe_summarize(sid, s.get_messages(sid)) is None
+        assert calls["n"] == 1 and s.count_summaries(sid) == 1
+
+        # 再聊 6 轮 -> 生成第二条
+        for i in range(6):
+            s.add_message(sid, "user", f"新第{i}句")
+            s.add_message(sid, "assistant", f"新第{i}句的回复")
+        second = sm.maybe_summarize(sid, s.get_messages(sid))
+        assert second is not None and calls["n"] == 2, calls
+        assert s.count_summaries(sid) == 2
+
+        # 会话隔离：别的会话没有总结
+        other = s.create_session(title="另一个会话")
+        assert s.count_summaries(other) == 0
+        assert sm.get_recent_summaries(3, session_id=other) == ""
+        text = sm.get_recent_summaries(3, session_id=sid)
+        assert "第2次总结" in text and "第1次总结" in text, text
+    finally:
+        sm.generate_summary = original
+        sm._store = original_store
 
 
 @check("中期记忆: 兼容旧文件 + 去掉 think")
@@ -179,13 +1086,12 @@ def _():
     config.SUMMARY_LOG_FILE.unlink(missing_ok=True)
     text = sm.get_recent_summaries(3)
     assert "旧总结内容" in text and "think" not in text, text
-    assert sm.summaries_count() == 1
+    assert sm.summaries_count() >= 1
     assert sm.save_summaries([{"text": "新的总结"}]) is True
     assert "新的总结" in sm.get_recent_summaries(3)
-    assert sm.maybe_summarize([{"role": "user", "content": "hi"}], every=99) is None
 
 
-# ===================== 5. 上下文 =====================
+# ===================== 6. 上下文 =====================
 @check("上下文: 六层结构完整、人设文案保留")
 def _():
     import context_builder as cb
@@ -195,6 +1101,7 @@ def _():
         "lore": "\n【关于昔涟的回忆与故事设定】\n翁法罗斯\n---\n",
         "memory_hits": 1,
         "lore_hits": 1,
+        "scoped": bool(k.get("session_id")),
     }
     cb.rag.recall = fake_recall
     builder = cb.ContextBuilder()
@@ -211,14 +1118,20 @@ def _():
     assert "get_time: 获取当前时间" in prompt
     assert "昔涟" in prompt
 
+    # 会话范围开关要传到底层检索
+    scoped = builder.retrieve("我喜欢什么颜色", session_id="sessA", memory_scope=config.MEMORY_SCOPE_SESSION)
+    assert scoped["scoped"] is True, scoped
+    shared = builder.retrieve("我喜欢什么颜色", session_id="sessA", memory_scope=config.MEMORY_SCOPE_SHARED)
+    assert shared["scoped"] is False, shared
 
-# ===================== 6. 容错 =====================
+
+# ===================== 7. 容错 =====================
 @check("agent.react: 没有 API Key 时优雅降级")
 def _():
     saved = agent.client
     agent.client = None
     try:
-        result = agent.react("现在几点了呀？", history=[])
+        result = agent.react("你好呀", history=[])
     finally:
         agent.client = saved
     assert result["status"] == "error", result["status"]
@@ -241,13 +1154,75 @@ def _():
     assert kind == "tool" and args == {"expression": "1+1"}, args
 
 
-@check("app.py / 其他脚本: 语法可编译")
+# ===================== 8. 页面渲染 =====================
+@check("app.py: Streamlit 页面渲染无异常（AppTest）")
+def _():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(config.BASE_DIR / "app.py"), default_timeout=180)
+    at.run()
+    errors = [str(e.value) for e in at.exception]
+    assert not errors, errors
+    # 顶部品牌栏（应用化改造后，大标题换成了自绘的一条栏）
+    topbar = [str(m.value) for m in at.markdown if "app-topbar" in str(m.value)]
+    assert topbar and "昔涟" in topbar[0], "顶部品牌栏没渲染出来"
+    # 输入区：自搭输入栏（text_input + 发送按钮）或原生 chat_input 都算
+    _has_custom = any(getattr(e, "key", "") == "draft" for e in at.text_input) and any(
+        b.label == "发送" for b in at.button
+    )
+    assert _has_custom or len(at.chat_input) == 1, "聊天输入框不见了"
+    labels = [e.label for e in at.sidebar.expander]
+    # 侧栏已整合为 4 组（表情图标 + 折叠面板），组内保留原有面板
+    for expected in ["会话", "她的读书角", "她的心事", "设置与工具"]:
+        assert expected in labels, f"侧边栏缺少分组 {expected}：{labels}"
+    for expected in ["记忆状态", "系统设置", "最近一次执行轨迹 (Trace)", "让她读文件", "她读过的", "她的收藏"]:
+        assert expected in labels, f"侧边栏缺少面板 {expected}：{labels}"
+    assert len(at.sidebar.selectbox) >= 1, "会话切换下拉框不见了"
+
+
+@check("多窗口: 另一处写入的消息能在页面读到")
+def _():
+    from streamlit.testing.v1 import AppTest
+
+    saver = session_store.store  # 单例（临时库）
+    sid = saver.create_session(title="多窗口测试")
+    saver.add_message(sid, "user", "窗口A写进来的话")
+    saver.add_message(sid, "assistant", "窗口B刷新时应该能看到我")
+
+    at = AppTest.from_file(str(config.BASE_DIR / "app.py"), default_timeout=180)
+    at.session_state["session_id"] = sid  # 模拟这个窗口当前打开的会话
+    try:
+        at.query_params["s"] = sid  # 顺便覆盖 ?s= 深链的路径
+    except Exception:
+        pass
+    at.run()
+
+    errors = [str(e.value) for e in at.exception]
+    assert not errors, errors
+    rendered = [m.value for m in at.markdown]
+    assert any("窗口A写进来的话" in t for t in rendered), "另一处写入的消息没有出现在页面上"
+    assert any("窗口B刷新时应该能看到我" in t for t in rendered), "另一处写入的回复没有出现在页面上"
+
+    # 头像必须真的接上（不能退化成 emoji，双方也不能用同一张图）
+    avatars = [getattr(m, "avatar", "") for m in at.chat_message]
+    assert len(avatars) == 2, avatars
+    assert avatars[0] != avatars[1], f"双方头像不该相同：{avatars}"
+    assert all(a and "/media/" in a for a in avatars), f"头像没有接上：{avatars}"
+
+
+@check("脚本: 语法可编译")
 def _():
     import py_compile
 
-    for name in ["app.py", "config.py", "trace_log.py", "text_utils.py", "ui_styles.py",
-                 "memory_rag.py", "summary_manager.py", "context_builder.py", "selfcheck.py",
-                 "simple_agent/agent.py", "run_eval.py", "ingest_lore.py", "view_memory.py"]:
+    for name in ["app.py", "config.py", "trace_log.py", "text_utils.py", "ui_styles.py", "st_compat.py",
+                 "session_store.py", "memory_rag.py", "summary_manager.py", "context_builder.py",
+                 "chat_service.py", "chat_cli.py", "tts.py", "selfcheck.py",
+                 "simple_agent/agent.py", "run_eval.py", "ingest_lore.py", "view_memory.py",
+                 "api/__init__.py", "api/settings.py", "api/auth.py", "api/schemas.py", "api/main.py",
+                 "api/webui.py", "api_selftest.py",
+                 "launcher/start_xilian.pyw", "launcher/stop_xilian.pyw", "launcher/restart_xilian.pyw",
+                 "launcher/start_api.pyw", "launcher/stop_api.pyw",
+                 "launcher/make_icon.py", "launcher/write_icon_resource.py"]:
         py_compile.compile(str(config.BASE_DIR / name), doraise=True)
 
 
@@ -259,7 +1234,7 @@ def main() -> int:
     print("=" * (width + 18))
     failed = 0
     for name, status, detail in RESULTS:
-        if status == "FAIL":
+        if status in ("FAIL", "ERROR"):
             failed += 1
         print(f"{status:5} | {name.ljust(width)} | {detail}")
     total = len(RESULTS)

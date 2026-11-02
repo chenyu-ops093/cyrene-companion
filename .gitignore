@@ -1,7 +1,58 @@
+# ===== 隐私与数据（绝不入库）=====
 .env
-*.pyc
-*.code-workspace
+chat_history.json
+summaries.json
+summaries_v2.json
+memory_state.json
+sessions.db
+sessions.db-wal
+sessions.db-shm
+
+# ===== 运行产物 =====
+trace.jsonl
+trace.jsonl.1
+eval_report.json
 audio_cache/
 chroma_db/
-chat_history.json
-.env
+test_sandbox_db/
+logs/
+launcher/icon_preview.png
+launcher/avatar_preview.png
+
+# ===== 后端 API =====
+api_secret.key
+static_api/
+
+# ===== 小程序 =====
+miniprogram/project.private.config.json
+
+# ===== Python / 编辑器 =====
+__pycache__/
+*.pyc
+*.code-workspace
+
+# ===== 体积大 / 可重建 =====
+dist/
+app_window_profile/
+music_cache/
+data/videos/
+data/audio_test/
+*.zip
+
+# ===== 运行时状态（每次运行都会变，不入库）=====
+*_state.json
+*_state.json.bak
+*_state.json.lock
+*_items.json
+*_items.json.bak
+*_index.json
+*_index.json.bak
+callback_state.json
+companion_state.json
+curiosity_state.json
+partner_life.json
+*.lock
+
+# ===== 缓存 =====
+tts_local_cache/
+music_cache/

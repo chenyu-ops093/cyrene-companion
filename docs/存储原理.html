@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ff9ec4">
+<title>昔涟 · 存储原理（SQLite / Chroma / JSON）</title>
+<style>
+  :root {
+    --fg: #23232b; --bg: #fdfafb; --muted: #6b6b78; --line: #ead9e2;
+    --accent: #d6437f; --code-bg: #f6f1f4; --card: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e9e6ea; --bg: #16151a; --muted: #a09aa6; --line: #33303a;
+      --accent: #ff9ec4; --code-bg: #221f27; --card: #1c1a21;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; padding: 18px 16px 96px;
+    background: var(--bg); color: var(--fg);
+    font: 17px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC",
+          "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    word-wrap: break-word;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1, h2, h3, h4 { line-height: 1.35; margin: 1.6em 0 .6em; }
+  h1 { font-size: 1.55em; margin-top: .2em; }
+  h2 { font-size: 1.28em; padding-left: 10px; border-left: 4px solid var(--accent); }
+  h3 { font-size: 1.1em; color: var(--accent); }
+  h4 { font-size: 1em; }
+  p, li { margin: .55em 0; }
+  a { color: var(--accent); text-decoration: none; }
+  ul, ol { padding-left: 1.35em; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  blockquote {
+    margin: 1em 0; padding: .7em 1em; color: var(--muted);
+    background: var(--card); border-left: 3px solid var(--line); border-radius: 8px;
+  }
+  blockquote p { margin: .3em 0; }
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: .88em; background: var(--code-bg); padding: .12em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); padding: 12px 14px; border-radius: 10px;
+    overflow-x: auto; font-size: 13px; line-height: 1.6; -webkit-overflow-scrolling: touch;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; white-space: pre; }
+  /* 表格：手机上允许横向滑动，别把页面撑破 */
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 1em 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); white-space: nowrap; }
+  img { max-width: 100%; height: auto; }
+  #totop {
+    position: fixed; right: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--card); color: var(--accent); font-size: 19px; line-height: 42px;
+    text-align: center; text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.12);
+  }
+</style>
+</head>
+<body>
+<main>
+<h1 id="昔涟-存储原理sqlite-/-chroma-/-json">昔涟 · 存储原理（SQLite / Chroma / JSON）</h1>
+<blockquote>
+<p>范围：<strong>只讲这台电脑上跑的那一版</strong>（桌面版）。
+这份文档回答一个问题：<strong>她“记得”这件事，物理上到底存在哪、怎么读、什么时候会忘。</strong></p>
+<p>三层各管一件事：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>层</th>
+<th>存什么</th>
+<th>回答什么问题</th>
+<th>物理位置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>SQLite</strong></td>
+<td>消息、总结、事实、心情、日记、收藏</td>
+<td>“我们聊过什么”</td>
+<td><code>sessions.db</code>（+ <code>-wal</code> / <code>-shm</code>）</td>
+</tr>
+<tr>
+<td><strong>Chroma</strong></td>
+<td>对话记忆、22 张主题卡、观点/台词/原则/读书笔记</td>
+<td>“哪句话和这句最像”</td>
+<td><code>chroma_db/</code> 目录</td>
+</tr>
+<tr>
+<td><strong>JSON</strong></td>
+<td>她的今日状态、逛到的文章、读书进度、上网预算</td>
+<td>“她此刻想不想说话”</td>
+<td>根目录一堆 <code>*.json</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>另有无结构的<strong>文件缓存</strong>（视频转写全文、图片、语音），只存路径或整段文本，不参与检索。</p>
+</blockquote>
+<hr />
+<h2 id="目录">目录</h2>
+<ul>
+<li><a href="#%E4%B8%80%E4%B8%89%E5%B1%82%E5%8D%8F%E4%BD%9C%E4%B8%80%E8%BD%AE%E5%AF%B9%E8%AF%9D%E5%AE%9E%E9%99%85%E6%80%8E%E4%B9%88%E7%94%A8%E5%AE%83%E4%BB%AC">一、三层协作：一轮对话实际怎么用它们</a></li>
+<li><a href="#%E4%BA%8Csqlite%E5%94%AF%E4%B8%80%E7%9C%9F%E7%9B%B8">二、SQLite：唯一真相</a></li>
+<li><a href="#%E4%B8%89chroma%E6%89%BE%E7%9B%B8%E4%BC%BC">三、Chroma：找相似</a></li>
+<li><a href="#%E5%9B%9Bjson%E5%A5%B9%E7%9A%84%E5%B0%8F%E7%8A%B6%E6%80%81">四、JSON：她的小状态</a></li>
+<li><a href="#%E4%BA%94%E5%90%8C%E4%B8%80%E4%B8%AA%E4%BA%8B%E5%AE%9E%E4%B8%A4%E5%A4%84%E9%83%BD%E6%9C%89%E8%B0%81%E8%AF%B4%E4%BA%86%E7%AE%97">五、同一个事实两处都有，谁说了算</a></li>
+<li><a href="#%E5%85%AD%E5%B7%B2%E7%9F%A5%E9%97%AE%E9%A2%98%E6%B8%85%E5%8D%95">六、已知问题清单</a></li>
+<li><a href="#%E4%B8%83%E6%8E%92%E9%9A%9C%E7%97%87%E7%8A%B6--%E6%9F%A5%E5%93%AA%E5%B1%82">七、排障：症状 → 查哪层</a></li>
+<li><a href="#%E5%85%AB%E5%A4%87%E4%BB%BD%E4%B8%8E%E7%BB%B4%E6%8A%A4">八、备份与维护</a></li>
+</ul>
+<hr />
+<h2 id="一三层协作一轮对话实际怎么用它们">一、三层协作：一轮对话实际怎么用它们</h2>
+<pre><code>你发一句话
+   │
+   ├─(写) SQLite:  INSERT messages(user)          ← 先落痕
+   │
+   ├─(读) SQLite:  取最近 3 条历史
+   ├─(读) JSON:    her_days / callback / facts 等 → 拼进 prompt
+   ├─(读) Chroma:  8 个集合各查一次（每轮只查一次）
+   │
+   ├─ 模型决策 → 工具 → 最终润色
+   │
+   ├─(写) SQLite:  INSERT messages(assistant)
+   ├─(写) Chroma:  add_memory(问 + 答)
+   ├─(写) SQLite:  每 6 轮 INSERT summaries
+   └─(写) JSON:    各种状态（哪天关心过、读过几页…）
+</code></pre>
+<p>一句话总结：<strong>写入三分、读取也三分，而“排序靠 SQLite、命中靠 Chroma、分寸靠 JSON”。</strong></p>
+<hr />
+<h2 id="二sqlite唯一真相">二、SQLite：唯一真相</h2>
+<h3 id="21-为什么是它">2.1 为什么是它</h3>
+<p>旧版把对话存在 <code>chat_history.json</code> 里，三个死穴：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>问题</th>
+<th>原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>两个窗口互相覆盖</td>
+<td>Streamlit 每个标签页独立会话，各自持有一份内存列表，退出时整份写回</td>
+</tr>
+<tr>
+<td>换会话就重复总结</td>
+<td>水位线用“列表下标”，一换会话就错位</td>
+</tr>
+<tr>
+<td>写一半崩了就坏</td>
+<td>全量读写，没有原子性</td>
+</tr>
+</tbody>
+</table></div>
+<p>SQLite 把这三件事一起解决：一个文件就是一个库、进程内直接读写（没有端口/账号/网络）、支持 SQL 和索引、单写多读。</p>
+<p>量级参考：每轮 2 条消息，整库几百 KB。<strong>它换的是“关系和查询”，不是吞吐。</strong></p>
+<h3 id="22-九张表">2.2 九张表</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>存什么</th>
+<th>约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sessions</code></td>
+<td>会话（标题、owner、更新时间）</td>
+<td>主键 <code>id</code></td>
+</tr>
+<tr>
+<td><code>messages</code></td>
+<td>所有消息</td>
+<td>自增 <code>id</code>＋索引 <code>(session_id, id)</code></td>
+</tr>
+<tr>
+<td><code>summaries</code></td>
+<td>阶段性总结</td>
+<td>带 <code>covered_message_id</code>（水位线）</td>
+</tr>
+<tr>
+<td><code>facts</code></td>
+<td>关于你的事实（键值对）</td>
+<td>主键是 <code>owner::key</code></td>
+</tr>
+<tr>
+<td><code>meta</code></td>
+<td>小状态柜（开关、迁移标记）</td>
+<td>键值对</td>
+</tr>
+<tr>
+<td><code>moods</code></td>
+<td>每天一朵心情花</td>
+<td><code>UNIQUE(owner, day)</code></td>
+</tr>
+<tr>
+<td><code>milestones</code></td>
+<td>纪念日</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>diary</code></td>
+<td>她的日记</td>
+<td><code>UNIQUE(owner, day, kind)</code></td>
+</tr>
+<tr>
+<td><code>favorites</code></td>
+<td>她的收藏</td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<p>四个关键设计：</p>
+<ol>
+<li><strong><code>messages</code> 是唯一真相源</strong>：页面渲染、短期历史、总结、主动关心全从它读，所以两个窗口天然一致。</li>
+<li><strong>水位线用消息主键，不用列表下标</strong>：<code>SELECT MAX(covered_message_id) FROM summaries WHERE session_id = ?</code>。这是修“切会话就重复总结”的核心。</li>
+<li><strong>索引只有两个，但刚好在热路径</strong>：<code>(session_id, id)</code> 让 <code>WHERE session_id=? ORDER BY id</code> 走索引范围扫描；<code>get_messages(limit=n)</code> 先 <code>DESC LIMIT</code> 再反转，正好吃到反向扫描。</li>
+<li><strong><code>facts</code> 的键是拼接的</strong>：<code>owner::key</code>，多用户同名事实才不冲突。</li>
+</ol>
+<h3 id="23-并发单连接-+-一把锁-+-wal">2.3 并发：单连接 + 一把锁 + WAL</h3>
+<pre><code class="language-python">conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
+PRAGMA journal_mode = WAL        # 读写不互相阻塞
+PRAGMA synchronous = NORMAL      # 掉电可能丢最后几个事务，但库不坏
+PRAGMA busy_timeout = 5000       # 别人持锁时等 5 秒，而不是立刻报错
+</code></pre>
+<ul>
+<li><strong>一个连接跨线程共享</strong>，外面套 <code>RLock</code>：每次 <code>query/execute</code> 都先拿锁。写入量小，锁竞争可忽略。</li>
+<li><strong>WAL 是地基</strong>：写先追加到 <code>-wal</code>，读读“主库 + wal 最新页”（走 <code>-shm</code> 索引）→ 读不挡写、写不挡读。这就是多窗口能同时刷新的物理原因。</li>
+<li><strong>每条 <code>execute</code> 单独 commit</strong>，没有成对事务。极端情况下可能“有 user 消息、没 assistant 回复”——由幂等查询兜住。</li>
+</ul>
+<blockquote>
+<p>⚠️ 观察：<code>-wal</code> 曾经到过 4 MB，而主库只有 176 KB。说明很久没 checkpoint。
+后果：①备份必须三个文件一起拷；②WAL 越大打开越慢。正常退出一次服务通常会合并回去。</p>
+</blockquote>
+<h3 id="24-两个工程魔法都长在-sqlite-上">2.4 两个“工程魔法”都长在 SQLite 上</h3>
+<p><strong>① 幂等（抗重试）</strong></p>
+<pre><code class="language-sql">-- 这条消息我是不是收过？
+SELECT id, turn_id FROM messages
+ WHERE session_id = ? AND client_id = ? AND role = 'user'
+ ORDER BY id ASC LIMIT 1
+</code></pre>
+<p>找到 user 消息 → 再用 <code>turn_id</code> 找 assistant 回复 → 还没出来就<strong>轮询最多 10 秒</strong> → 有回复直接原样返回，不调模型、不插消息。</p>
+<p><strong>② 水位线（只总结一次）</strong></p>
+<p><code>MAX(covered_message_id)</code> + <code>maybe_summarize</code> 里“未被总结的用户消息满 6 轮才总结”，幂等、可重入、切会话不串台。</p>
+<h3 id="25-降级与迁移">2.5 降级与迁移</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>库打不开/损坏</td>
+<td>自动退化成 <code>:memory:</code>（页面照常，只是不落盘）</td>
+</tr>
+<tr>
+<td>云端部署</td>
+<td>临时目录 + 进程号命名</td>
+</tr>
+<tr>
+<td>配了 <code>MYSQL_ADDRESS</code></td>
+<td>自动切 MySQL；连不上退回 SQLite</td>
+</tr>
+<tr>
+<td>旧库缺列</td>
+<td><code>ALTER TABLE ADD COLUMN</code> 补 <code>client_id</code> / <code>image_url</code>（幂等）</td>
+</tr>
+<tr>
+<td>旧 <code>chat_history.json</code></td>
+<td>一次性导入，<code>meta.legacy_migrated</code> 打标记，原文件不动</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="三chroma找相似">三、Chroma：找相似</h2>
+<h3 id="31-一句话机制">3.1 一句话机制</h3>
+<pre><code>一句话 → 384 个数字（向量）→ 在库里找最近的几条 → 距离决定要不要给她看
+</code></pre>
+<p>它不存关键词，只存“意思的坐标”。所以“我喜欢粉色”和“我偏爱樱花那种颜色”很近；而“粉色”和“分红”很远。</p>
+<ul>
+<li>嵌入式：<code>PersistentClient(path='chroma_db')</code>，没有服务、没有端口，<strong>就是一个目录</strong></li>
+<li>向量模型：<code>BAAI/bge-small-zh-v1.5</code>（384 维，中文专用），<code>fastembed</code> 加载，走 <code>hf-mirror.com</code> 镜像</li>
+<li>查询时加 BGE 官方指令前缀「为这个句子生成表示以用于检索相关文章：」——<strong>入库和查询用两套编码</strong></li>
+</ul>
+<h3 id="32-八个集合一集一档松紧">3.2 八个集合，一集一档松紧</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>集合</th>
+<th>装什么</th>
+<th>每轮取</th>
+<th>距离上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>xilian_memory</code></td>
+<td>你们的对话</td>
+<td>3</td>
+<td>1.40（最松）</td>
+</tr>
+<tr>
+<td><code>xilian_lore</code></td>
+<td>22 张故事主题卡</td>
+<td>2</td>
+<td>1.30</td>
+</tr>
+<tr>
+<td><code>xilian_recollection</code></td>
+<td>第一人称回忆</td>
+<td>2</td>
+<td>1.20（预筛 1.00）</td>
+</tr>
+<tr>
+<td><code>xilian_opinion</code></td>
+<td>她对事的立场</td>
+<td>2</td>
+<td>1.25</td>
+</tr>
+<tr>
+<td><code>xilian_lines</code></td>
+<td>她的原台词</td>
+<td>1</td>
+<td>1.20</td>
+</tr>
+<tr>
+<td><code>xilian_principle</code></td>
+<td>取舍原则</td>
+<td>2</td>
+<td><strong>1.02（最严）</strong></td>
+</tr>
+<tr>
+<td><code>xilian_reading</code></td>
+<td>她读过的</td>
+<td>2</td>
+<td>1.05</td>
+</tr>
+<tr>
+<td><code>xilian_book_notes</code></td>
+<td>读书笔记</td>
+<td>2</td>
+<td>1.05</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>一集一阈值是这个项目最实用的经验</strong>：统一阈值必然二选一——要么知识区全是噪音，要么聊天记忆一条都进不来。</p>
+<h3 id="33-写入一条记忆怎么进库">3.3 写入：一条记忆怎么进库</h3>
+<pre><code class="language-python">content = f&quot;伙伴：{user_text}\n昔涟：{ai_text}&quot;
+doc_id  = &quot;mem_&quot; + sha256(content)[:24]
+</code></pre>
+<ol>
+<li><strong>一问一答合成一条</strong>：检索时它们是同一个语义单元。</li>
+<li><strong>ID 用内容 sha256</strong>：跨进程稳定，重启不会重复入库（旧版用 <code>str(hash(...))</code>，每个进程不同 → 每次重启都重新入库）。</li>
+<li><strong>内容集合兜底</strong>：旧数据 ID 是随机 hash，只能靠内容集合比对（库 ≤5000 条时才建）。</li>
+<li><strong>metadata 带 <code>ts / user / owner / session_id</code></strong>：决定能不能“只在本会话回忆”、能不能多用户隔离。</li>
+</ol>
+<h3 id="34-读取一次查询过五关">3.4 读取：一次查询过五关</h3>
+<pre><code>1. 要不要查   长期记忆关了 → 跳过；集合空 → 跳过（省一次模型调用）
+2. 查询扩展   句子 &gt;28 字或含「？/记得/上次/那天」→ 模型抽 3~5 个关键词（有缓存）
+3. 向量近邻   HNSW 近似检索，top-k 收缩到集合实际条数
+4. 三道闸门   见下
+5. 关键词兜底 PhiLia093、33550336 这类 → 直接字面包含匹配
+</code></pre>
+<p>三道闸门：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>条件</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>距离 ≤ 0.95</td>
+<td>收</td>
+</tr>
+<tr>
+<td>查询含实体词（翁法罗斯/德谬歌…）且文档里也有</td>
+<td>收</td>
+</tr>
+<tr>
+<td>距离 ≤ 1.05 且至少一个共同双字</td>
+<td>收（<strong>实际是死代码，见第六节</strong>）</td>
+</tr>
+<tr>
+<td>都不满足</td>
+<td><strong>一条都不给</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>最后一条是刻意的：宁可空着，也不塞不相关的东西。</p>
+<h3 id="35-距离阈值的人话翻译">3.5 距离阈值的人话翻译</h3>
+<p>Chroma 默认 L2，且返回<strong>平方</strong>距离；对归一化向量：</p>
+<pre><code>d = 2 − 2·cos   →   cos = 1 − d/2
+</code></pre>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>距离</th>
+<th>近似余弦</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.2</td>
+<td>0.90</td>
+<td>几乎同一句</td>
+</tr>
+<tr>
+<td>0.5</td>
+<td>0.75</td>
+<td>明显相关</td>
+</tr>
+<tr>
+<td>0.95</td>
+<td>0.53</td>
+<td>勉强相关</td>
+</tr>
+<tr>
+<td>1.02</td>
+<td>0.49</td>
+<td>principle 的天花板</td>
+</tr>
+<tr>
+<td>1.40</td>
+<td>0.30</td>
+<td>memory 的极限，基本只是同话题</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>这些阈值是实测调出来的经验值</strong>：换 embedding 模型就必须重调，余弦 0.5 在不同模型里意义完全不同。</p>
+<hr />
+<h2 id="四json她的小状态">四、JSON：她的小状态</h2>
+<h3 id="41-为什么这些不建表">4.1 为什么这些不建表</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>判据</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>写得很稀</td>
+<td>每 5~10 分钟一次，或每轮一次</td>
+</tr>
+<tr>
+<td>要人肉可读可改</td>
+<td>“她今天还愿意说话吗”，打开文件看一行就知道</td>
+</tr>
+<tr>
+<td>结构还在长</td>
+<td>今天加个 <code>life</code> 字段，明天加个 <code>mood</code>，不用 migration</td>
+</tr>
+</tbody>
+</table></div>
+<p>代价：没有事务、没有并发锁、没有 schema、没有索引（每次全量读进内存）。</p>
+<h3 id="42-活着的-12-个">4.2 活着的 12 个</h3>
+<p><strong>A. 状态机</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>谁写</th>
+<th>存什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>companion_state.json</code></td>
+<td>托盘 <code>care_loop</code></td>
+<td>今天关心几次、上次几点、今天发过早安/晚安没</td>
+</tr>
+<tr>
+<td><code>callback_state.json</code></td>
+<td><code>context_builder</code></td>
+<td>上次“想起旧事”的时间 + 最近 30 句提过的</td>
+</tr>
+<tr>
+<td><code>curiosity_state.json</code></td>
+<td>托盘 <code>curiosity_loop</code></td>
+<td>今日已分享/已读、见过的 URL、最近选题、上次分享时间</td>
+</tr>
+<tr>
+<td><code>reading_budget.json</code></td>
+<td><code>web_read</code></td>
+<td>今天读了几页网页（预算 10）</td>
+</tr>
+<tr>
+<td><code>her_days.json</code></td>
+<td><code>her_day</code></td>
+<td>每天一张“她的今天”（6 小时过期）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>B. 会增长的清单</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>存什么</th>
+<th>增长控制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>curiosity_items.json</code></td>
+<td>她分享过的文章</td>
+<td>只留最近 80 条</td>
+</tr>
+<tr>
+<td><code>books_index.json</code></td>
+<td>书架 + 每章状态 + 笔记</td>
+<td>按书增长，不截断</td>
+</tr>
+<tr>
+<td><code>fortunes.json</code></td>
+<td>签池（人写的）</td>
+<td>手工维护</td>
+</tr>
+<tr>
+<td><code>data/videos/&lt;bvid&gt;.summary.json</code></td>
+<td>视频摘要缓存</td>
+<td>每个视频一个</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>C. 只读遗产</strong>：<code>chat_history.json</code>、<code>summaries.json</code>、<code>summaries_v2.json</code>、<code>memory_state.json</code></p>
+<p><strong>D. 配置类</strong>：<code>qq_bridge.json</code>、<code>user_blessings.json</code></p>
+<h3 id="43-一个状态的生命周期">4.3 一个状态的生命周期</h3>
+<pre><code>读 companion_state.json
+  ├─ count_2026-10-28 = 2，上限 2 → 不发
+  └─ 若 count &lt; 2 且距 last_care_at &gt; 240 分钟 → 判断时段 → 发
+发完写回：last_care_at、count_日期 += 1、night_日期 = true
+</code></pre>
+<p><strong>为什么用日期做 key</strong>（<code>count_2026-10-28</code>）？因为跨天自动归零：第二天读新 key 不存在，自然是 0——不需要任何清理逻辑。代价是文件会慢慢变长（几 KB 级，无害）。</p>
+<h3 id="44-原子写保证什么">4.4 原子写保证什么</h3>
+<pre><code class="language-python">fd, tmp = tempfile.mkstemp(dir=p.parent)   # ① 同目录临时文件
+json.dump(...)                             # ② 写完整
+os.replace(tmp, p)                         # ③ 原子替换
+</code></pre>
+<ul>
+<li><strong>保证</strong>：断电/崩溃时文件要么旧内容完整、要么新内容完整，<strong>不会出现半个 JSON</strong></li>
+<li><strong>为什么必须同目录</strong>：跨磁盘的 <code>rename</code> 不是原子操作</li>
+<li><strong>不保证</strong>：并发。读-改-写之间没有锁</li>
+</ul>
+<hr />
+<h2 id="五同一个事实两处都有谁说了算">五、同一个事实两处都有，谁说了算</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>信息</th>
+<th>出现在哪</th>
+<th>优先级</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>“你喜欢粉色”</td>
+<td><code>facts</code> 表（SQLite）<strong>＋</strong> <code>xilian_memory</code>（Chroma）</td>
+<td><strong><code>facts</code> 优先</strong>：它是每轮固定注入，不靠检索命中</td>
+</tr>
+<tr>
+<td>故事设定</td>
+<td><code>xilian_lore</code>（C 库）＋ <code>lore_canon.md</code>（源文件）</td>
+<td>库里是快照；<strong>改文件必须重新入库</strong>才算生效</td>
+</tr>
+<tr>
+<td>情绪/状态</td>
+<td><code>moods</code> 表 ＋ <code>companion_state.json</code></td>
+<td>分开的：<code>moods</code> 是“你种的花”，<code>companion_state</code> 是“她发过几次关心”</td>
+</tr>
+</tbody>
+</table></div>
+<p>一句话：<strong><code>facts</code> 表压过一切检索结果</strong>——这也是为什么“她记错颜色”要先去「她记得的事」里改，而不是指望检索。</p>
+<hr />
+<h2 id="六已知问题清单">六、已知问题清单</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>问题</th>
+<th>位置</th>
+<th>影响</th>
+<th>修法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>死分支</strong>：第三道闸门要求 <code>dist &lt;= 0.95</code>，而上面已经收过 ≤0.95 了</td>
+<td><code>memory_rag.py</code> 的 <code>_query</code></td>
+<td>0.95~1.05 之间的“换个说法”卡片永远进不来</td>
+<td>改成 <code>dist &lt;= 1.05</code>（一行）</td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong><code>facts.json</code> 是死文件</strong>：全文写着“每次对话都会注入”，但<strong>没有任何代码读它</strong></td>
+<td>根目录 <code>facts.json</code></td>
+<td>按它的示例填了事实，她永远不知道</td>
+<td>改名 <code>.example</code> 或删掉</td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>JSON 丢更新</strong>：读-改-写无锁</td>
+<td>所有状态 JSON</td>
+<td>两处同时触发会少记一次（比如多分享一篇）</td>
+<td>搬进 SQLite 的 <code>meta</code> 表，或加文件锁</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>状态悄悄归零</strong>：<code>load_json</code> 失败返默认值</td>
+<td><code>config.load_json</code></td>
+<td>JSON 损坏 → “今天已关心 2 次”变 0 → 可能重复关心</td>
+<td>日志里搜“读取…失败”；必要时手工重建</td>
+</tr>
+<tr>
+<td>5</td>
+<td><strong><code>seen</code> 列表无截断</strong></td>
+<td><code>curiosity_state.json</code></td>
+<td>URL 列表只增不减，长期变大</td>
+<td>保留最近 300 条</td>
+</tr>
+<tr>
+<td>6</td>
+<td><strong>WAL 可能很大</strong></td>
+<td><code>sessions.db-wal</code></td>
+<td>备份易漏、打开变慢</td>
+<td>正常退出会 checkpoint；也可手动 <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="七排障症状-→-查哪层">七、排障：症状 → 查哪层</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>症状</th>
+<th>先查</th>
+<th>再看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>她忘了你说过的话</td>
+<td><code>trace.jsonl</code> 的 <code>retrieval</code> 命中数</td>
+<td>集合条数、距离阈值、<code>memory_scope</code> 是不是“只在本会话”</td>
+</tr>
+<tr>
+<td>她记得错的事（颜色）</td>
+<td><code>facts</code> 表</td>
+<td>侧边栏「她记得的事」里删掉错的那条</td>
+</tr>
+<tr>
+<td>她重复关心你</td>
+<td><code>companion_state.json</code> 的 <code>count_&lt;今天&gt;</code></td>
+<td>是不是 JSON 损坏被重置了</td>
+</tr>
+<tr>
+<td>她推同一篇文章</td>
+<td><code>curiosity_items.json</code> / <code>curiosity_state.seen</code></td>
+<td>seen 里有没有那个 URL</td>
+</tr>
+<tr>
+<td>她的读书进度回退</td>
+<td><code>books_index.json</code></td>
+<td>章节状态是否被覆盖</td>
+</tr>
+<tr>
+<td>数据库锁 / 写入失败</td>
+<td><code>logs/streamlit.log</code> 搜 “database is locked”</td>
+<td><code>busy_timeout</code>、WAL 大小</td>
+</tr>
+<tr>
+<td>检索总是空</td>
+<td>集合条数（侧边栏「记忆状态」）</td>
+<td>embedding 模型是否加载、阈值是否过严</td>
+</tr>
+<tr>
+<td>改了卡片没生效</td>
+<td>见《角色卡全集》第九节</td>
+<td>是哪一类卡（代码/文件/检索卡）</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="八备份与维护">八、备份与维护</h2>
+<h3 id="81-完整备份清单readme-的-4-样不够">8.1 完整备份清单（README 的 4 样不够）</h3>
+<pre><code>必须（对话记录）
+  sessions.db
+  sessions.db-wal          ← 少了它，最近的对话会丢
+  sessions.db-shm          ← 可不要，运行时会重建
+  chroma_db/               ← 整个目录
+  data/videos/             ← 视频转写与摘要缓存（可选）
+
+“她的生活”（不备份就会失忆，但聊天记录不丢）
+  companion_state.json
+  callback_state.json
+  curiosity_state.json
+  curiosity_items.json
+  reading_budget.json
+  her_days.json
+  books_index.json
+  fortunes.json
+  user_blessings.json
+
+只读遗产（可选，留着当历史）
+  chat_history.json
+  summaries.json / summaries_v2.json / memory_state.json
+</code></pre>
+<p><strong>顺序很重要</strong>：先关服务再复制，或者至少把 <code>-wal</code> 一起复制（否则会拿到一个“缺最近几轮”的库）。</p>
+<h3 id="82-常用命令">8.2 常用命令</h3>
+<pre><code class="language-powershell"># 库有多大 / WAL 多大
+Get-ChildItem sessions.db* | Select-Object Name,Length
+
+# 手动 checkpoint（先关服务）
+python -c &quot;import sqlite3;c=sqlite3.connect('sessions.db');print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone());c.close()&quot;
+
+# 各向量集合多少条
+python -c &quot;import chromadb;c=chromadb.PersistentClient(path='chroma_db');print([(x.name,c.get_collection(x.name).count()) for x in c.list_collections()])&quot;
+
+# 最近 10 条消息
+python -c &quot;import sqlite3;c=sqlite3.connect('sessions.db');[print(r) for r in c.execute('select id,role,substr(content,1,50),created_at from messages order by id desc limit 10')]&quot;
+
+# 重建检索卡（改了 lore_*.md 之后）
+python ingest_lore.py
+</code></pre>
+<h3 id="83-什么时候该重建而不是修补">8.3 什么时候该“重建”而不是“修补”</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>情况</th>
+<th>做法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>换了 embedding 模型</td>
+<td><strong>必须整库重建</strong>（向量空间不兼容），<code>migrate_embeddings.py</code></td>
+</tr>
+<tr>
+<td>改了 <code>lore_canon.md</code> 等源文件</td>
+<td>跑对应 <code>ingest_*.py</code></td>
+</tr>
+<tr>
+<td>状态 JSON 损坏</td>
+<td>删掉它，下次自动重建（代价：当天状态归零）</td>
+</tr>
+<tr>
+<td>数据库文件损坏</td>
+<td>从备份恢复；没有备份就靠 <code>:memory:</code> 降级先跑起来</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="附三层与她会不会忘的关系">附：三层与“她会不会忘”的关系</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>她想记住的</th>
+<th>存在哪</th>
+<th>什么时候会忘</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>你说过的话</td>
+<td>SQLite <code>messages</code> + Chroma <code>memory</code></td>
+<td>短期只看最近 3 条；长期靠检索命中</td>
+</tr>
+<tr>
+<td>你是谁（偏好）</td>
+<td>SQLite <code>facts</code></td>
+<td>基本不会忘（每轮固定注入）</td>
+</tr>
+<tr>
+<td>故事设定</td>
+<td>Chroma <code>lore</code></td>
+<td>检索不到就当没想起来</td>
+</tr>
+<tr>
+<td>今天关心过你几次</td>
+<td>JSON <code>companion_state</code></td>
+<td>JSON 损坏或删除会归零</td>
+</tr>
+<tr>
+<td>读到第几章</td>
+<td>JSON <code>books_index</code></td>
+<td>同上</td>
+</tr>
+<tr>
+<td>视频讲了什么</td>
+<td><code>data/videos/*.summary.json</code> + Chroma <code>reading</code></td>
+<td>缓存删了就要重读</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>结论：她“忘事”通常不是模型问题，而是这四件事之一——检索没命中、facts 没记、JSON 被重置、缓存被删。</strong></p>
+
+</main>
+<a id="totop" href="#top" aria-label="回到顶部">↑</a>
+<script>
+  document.body.id = "top";
+  var t = document.getElementById("totop");
+  t.style.display = "none";
+  addEventListener("scroll", function () {
+    t.style.display = scrollY > 600 ? "block" : "none";
+  }, { passive: true });
+</script>
+</body>
+</html>

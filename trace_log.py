@@ -71,3 +71,45 @@ def log_event(record: dict, turn_id: str | None = None) -> dict:
 def log_trace(step_data: dict) -> dict:
     """兼容旧代码：等价于 log_event。"""
     return log_event(step_data, turn_id=(step_data or {}).get("turn_id"))
+
+
+def read_events(
+    session_id: str | None = None,
+    turn_id: str | None = None,
+    limit: int = 50,
+    max_bytes: int = 4 * 1024 * 1024,
+) -> list[dict]:
+    """读回最近的轨迹（按会话或轮次过滤）。
+
+    只读文件末尾 max_bytes，避免 trace.jsonl 长大后把内存吃满；
+    越界会丢掉半行，所以先读一行丢弃。
+    """
+    path = _trace_path()
+    if not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+                handle.readline()  # 丢掉可能被截断的半行
+            raw = handle.read().decode("utf-8", "replace")
+    except Exception as exc:
+        config.get_logger().warning("读取 trace 失败：%s", exc)
+        return []
+
+    events: list[dict] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except Exception:
+            continue
+        if session_id and record.get("session_id") != session_id:
+            continue
+        if turn_id and record.get("turn_id") != turn_id:
+            continue
+        events.append(record)
+    return events[-max(1, min(int(limit or 50), 500)):]

@@ -1,0 +1,289 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 0 20rpx;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 2;   /* 内容在背景图与遮罩之上 */
+}
+
+/* ===== 聊天背景图 ===== */
+.chat-bg {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+}
+
+/* 半透明白遮罩：让文字在任何背景图上都看得清
+   浓度由 utils/config.js 里的 CHAT_BG_DIM 控制（0 = 完全透明，1 = 全白） */
+.chat-bg-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.42);
+}
+
+/* 顶部渐隐：让标题在任何背景上都清楚（不会留下一条硬边） */
+.chat-bg-scrim-top {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 200rpx;
+  z-index: 1;
+  background: linear-gradient(to bottom, rgba(255, 240, 245, 0.94), rgba(255, 240, 245, 0));
+  pointer-events: none;
+}
+
+/* 底部渐隐：给输入框铺一层粉色"底板"，这是提升对比度最有效的一招 */
+.chat-bg-scrim-bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 300rpx;
+  z-index: 1;
+  background: linear-gradient(to top, rgba(255, 240, 245, 0.97), rgba(255, 240, 245, 0));
+  pointer-events: none;
+}
+
+/* 顶部状态条 */
+.topbar {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 6rpx 10rpx;
+  position: relative;
+  z-index: 2;   /* 必须高于渐隐层，否则会被盖住 */
+}
+
+.title {
+  font-size: 32rpx;
+  color: #d8465f;
+  font-weight: 600;
+  max-width: 300rpx;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 1rpx 3rpx rgba(255, 255, 255, 0.95);
+}
+
+.status {
+  flex: 1;
+  font-size: 22rpx;
+  color: #7d5a62;
+  margin-left: 16rpx;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 1rpx 3rpx rgba(255, 255, 255, 0.95);
+}
+
+.actions {
+  display: flex;
+  gap: 12rpx;
+}
+
+.act {
+  font-size: 24rpx;
+  color: #d8465f;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1rpx solid rgba(255, 138, 165, 0.8);
+  border-radius: 999rpx;
+  padding: 8rpx 20rpx;
+  box-shadow: 0 4rpx 12rpx rgba(196, 92, 120, 0.18);
+}
+
+/* 消息列表 */
+.list {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  z-index: 2;   /* 高于渐隐层 */
+}
+
+.tip {
+  text-align: center;
+  font-size: 22rpx;
+  color: #7d5a62;
+  padding: 16rpx 0 8rpx;
+}
+
+/* 提示文字加一层半透明白底，避免在亮背景上看不清 */
+.tip text,
+.tip {
+  text-shadow: 0 1rpx 2rpx rgba(255, 255, 255, 0.9);
+}
+
+.msg {
+  display: flex;
+  align-items: flex-start;
+  margin: 18rpx 0;
+}
+
+.msg.me {
+  flex-direction: row-reverse;
+}
+
+.avatar {
+  width: 68rpx;
+  height: 68rpx;
+  border-radius: 50%;
+  border: 3rpx solid #ffd0d8;
+  background: #fff;
+  flex-shrink: 0;
+}
+
+.bubble {
+  margin: 0 14rpx;
+}
+
+.bottom-space {
+  height: 40rpx;
+}
+
+/* 输入区：背景图很亮时，靠"上下渐隐 + 粉色输入框 + 阴影"拉开对比 */
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 14rpx 0 calc(20rpx + env(safe-area-inset-bottom));
+  position: relative;
+  z-index: 2;   /* 高于渐隐层，否则输入框会被渐隐盖住 */
+}
+
+.input {
+  flex: 1;
+  background: #ffe3ea;                               /* 粉色输入框（比发送按钮浅一档） */
+  border: 3rpx solid #ff9cac;                        /* 边框用更深的粉，勾出轮廓 */
+  border-radius: 999rpx;
+  padding: 18rpx 30rpx;
+  font-size: 30rpx;
+  color: #5a4a4f;
+  box-shadow: 0 8rpx 22rpx rgba(196, 92, 120, 0.3);
+}
+
+.send {
+  background: linear-gradient(135deg, #ffb6c1, #ff9cac);
+  color: #fff;
+  font-size: 30rpx;
+  border-radius: 999rpx;
+  padding: 18rpx 36rpx;
+  box-shadow: 0 8rpx 20rpx rgba(196, 92, 120, 0.38);
+}
+
+/* 拍照/选图按钮 */
+.photo {
+  width: 78rpx;
+  height: 78rpx;
+  line-height: 78rpx;
+  text-align: center;
+  font-size: 38rpx;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  border: 3rpx solid #ff9cac;
+  box-shadow: 0 6rpx 16rpx rgba(196, 92, 120, 0.25);
+  flex-shrink: 0;
+}
+
+/* 专注倒计时条 */
+.focus-bar {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin-bottom: 10rpx;
+  padding: 12rpx 20rpx;
+  border-radius: 18rpx;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2rpx solid #ff9cac;
+  box-shadow: 0 6rpx 16rpx rgba(196, 92, 120, 0.2);
+  position: relative;
+  z-index: 2;
+}
+
+.focus-ico {
+  font-size: 30rpx;
+}
+
+.focus-time {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #d8465f;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-task {
+  flex: 1;
+  font-size: 23rpx;
+  color: #7d5a62;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.focus-end {
+  font-size: 22rpx;
+  color: #b06a78;
+  border: 1rpx solid rgba(255, 156, 172, 0.9);
+  border-radius: 999rpx;
+  padding: 6rpx 18rpx;
+  flex-shrink: 0;
+}
+
+/* 待发送图片的预览条 */
+.pending {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 12rpx 16rpx;
+  margin-bottom: 6rpx;
+  border-radius: 20rpx;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2rpx solid #ff9cac;
+  box-shadow: 0 6rpx 18rpx rgba(196, 92, 120, 0.22);
+  position: relative;
+  z-index: 2;
+}
+
+.pending-img {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 14rpx;
+  flex-shrink: 0;
+}
+
+.pending-tip {
+  flex: 1;
+  font-size: 24rpx;
+  color: #7d5a62;
+}
+
+.pending-del {
+  width: 52rpx;
+  height: 52rpx;
+  line-height: 52rpx;
+  text-align: center;
+  border-radius: 50%;
+  background: #ff9cac;
+  color: #fff;
+  font-size: 28rpx;
+  flex-shrink: 0;
+}
+
+/* 气泡里的图片 */
+.msg-image {
+  display: block;
+  width: 380rpx;
+  margin-top: 12rpx;
+  border-radius: 16rpx;
+}
+
+.send.disabled {
+  opacity: 0.6;
+}

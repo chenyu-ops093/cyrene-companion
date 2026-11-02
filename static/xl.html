@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ff9ec4">
+<title>昔涟 · 电脑版运行原理</title>
+<style>
+  :root {
+    --fg: #23232b; --bg: #fdfafb; --muted: #6b6b78; --line: #ead9e2;
+    --accent: #d6437f; --code-bg: #f6f1f4; --card: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e9e6ea; --bg: #16151a; --muted: #a09aa6; --line: #33303a;
+      --accent: #ff9ec4; --code-bg: #221f27; --card: #1c1a21;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; padding: 18px 16px 96px;
+    background: var(--bg); color: var(--fg);
+    font: 17px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC",
+          "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    word-wrap: break-word;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1, h2, h3, h4 { line-height: 1.35; margin: 1.6em 0 .6em; }
+  h1 { font-size: 1.55em; margin-top: .2em; }
+  h2 { font-size: 1.28em; padding-left: 10px; border-left: 4px solid var(--accent); }
+  h3 { font-size: 1.1em; color: var(--accent); }
+  h4 { font-size: 1em; }
+  p, li { margin: .55em 0; }
+  a { color: var(--accent); text-decoration: none; }
+  ul, ol { padding-left: 1.35em; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  blockquote {
+    margin: 1em 0; padding: .7em 1em; color: var(--muted);
+    background: var(--card); border-left: 3px solid var(--line); border-radius: 8px;
+  }
+  blockquote p { margin: .3em 0; }
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: .88em; background: var(--code-bg); padding: .12em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); padding: 12px 14px; border-radius: 10px;
+    overflow-x: auto; font-size: 13px; line-height: 1.6; -webkit-overflow-scrolling: touch;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; white-space: pre; }
+  /* 表格：手机上允许横向滑动，别把页面撑破 */
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 1em 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); white-space: nowrap; }
+  img { max-width: 100%; height: auto; }
+  #totop {
+    position: fixed; right: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--card); color: var(--accent); font-size: 19px; line-height: 42px;
+    text-align: center; text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.12);
+  }
+</style>
+</head>
+<body>
+<main>
+<h1 id="昔涟-电脑版运行原理">昔涟 · 电脑版运行原理</h1>
+<blockquote>
+<p>范围：<strong>只讲这台电脑上跑的那一版</strong>（Streamlit 桌面版，<code>127.0.0.1:8501</code>）。
+手机版 / 小程序 / 云托管 / MySQL / 令牌鉴权 / 两段式任务 <strong>不在本文范围</strong>。</p>
+<p>用途：想看懂她怎么运行、想改它、或者她出了奇怪行为时，按这篇能查到源头。</p>
+</blockquote>
+<hr />
+<h2 id="目录">目录</h2>
+<ul>
+<li><a href="#0-%E5%85%88%E8%AE%B0%E4%BD%8F%E8%BF%99%E4%B8%80%E6%9D%A1">0. 先记住这一条</a></li>
+<li><a href="#1-%E5%89%8D%E7%BD%AE%E7%9F%A5%E8%AF%86%E5%9C%B0%E5%9B%BE">1. 前置知识地图</a></li>
+<li><a href="#2-%E5%90%8E%E7%AB%AF%E6%80%BB%E8%A7%88">2. 后端总览</a></li>
+<li><a href="#3-%E7%BD%91%E9%A1%B5%E6%98%AF%E6%80%8E%E4%B9%88%E6%89%93%E5%BC%80%E7%9A%84">3. 网页是怎么打开的</a></li>
+<li><a href="#4-%E5%A5%B9%E5%81%9A%E4%BA%8B%E7%9A%84%E9%80%BB%E8%BE%91%E5%9B%BE">4. 她做事的逻辑图</a></li>
+<li><a href="#5-%E5%87%BA%E9%97%AE%E9%A2%98%E6%80%8E%E4%B9%88%E6%8E%92%E6%9F%A5">5. 出问题怎么排查</a></li>
+<li><a href="#6-%E5%BB%BA%E8%AE%AE%E7%9A%84%E9%98%85%E8%AF%BB%E9%A1%BA%E5%BA%8F">6. 建议的阅读顺序</a></li>
+<li><a href="#%E9%99%84%E5%BD%95-a%E6%96%87%E4%BB%B6%E6%B8%85%E5%8D%95">附录 A：文件清单</a></li>
+<li><a href="#%E9%99%84%E5%BD%95-b%E6%9C%AF%E8%AF%AD%E4%B8%8E%E7%AB%AF%E5%8F%A3">附录 B：术语与端口</a></li>
+</ul>
+<hr />
+<h2 id="0-先记住这一条">0. 先记住这一条</h2>
+<p><strong>她跑在 Streamlit 上。</strong> 这个事实解释了项目里几乎所有的&quot;奇怪设计&quot;：</p>
+<ol>
+<li>每次你说话，<code>app.py</code> 会被<strong>从上到下整份重跑一遍</strong>；</li>
+<li>但 <code>import</code> 的模块<strong>不会重新加载</strong>（Python 的模块缓存）；</li>
+<li>所以：对话必须存数据库（重跑不能丢）、改了 <code>agent.py</code> 必须重启进程（模块缓存）、&quot;关窗口她还在&quot;（进程分离）。</li>
+</ol>
+<p>记住这三条，后面的东西就都是推论。</p>
+<hr />
+<h2 id="1-前置知识地图">1. 前置知识地图</h2>
+<h3 id="11-必须懂的六件事">1.1 必须懂的六件事</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>知识</th>
+<th>为什么这个项目离不开它</th>
+<th>在哪体现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Python 模块只 import 一次（<code>sys.modules</code> 缓存）</td>
+<td>所有&quot;单例&quot;靠它：模型客户端、向量库、数据库连接、提示词构建器在进程里只建一次</td>
+<td><code>simple_agent/agent.py:133</code>、<code>memory_rag.py:624</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Streamlit 执行模型：脚本整份重跑、<code>session_state</code> 跨重跑保留、<code>st.fragment</code> 可局部重跑</td>
+<td>全项目最反直觉的一点，见第 3.2 节</td>
+<td><code>app.py</code> 全文</td>
+</tr>
+<tr>
+<td>3</td>
+<td>HTTP / 端口 / 健康检查</td>
+<td>启动器靠 <code>/_stcore/health</code> 判断&quot;她是不是已经在跑&quot;，靠 bind 测试挑空闲端口</td>
+<td><code>launcher/start_xilian.pyw:75</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td>SQLite（WAL、事务）</td>
+<td>会话 / 消息 / 总结 / 事实 / 心情 / 日记 / 收藏全在 <code>sessions.db</code> 里</td>
+<td><code>session_store.py:41</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td>向量检索（embedding / top-k / 距离阈值）</td>
+<td>长期记忆的全部机制：文本变向量、按距离排序、用阈值决定&quot;要不要给她看&quot;</td>
+<td><code>memory_rag.py</code>、<code>zh_embedding.py</code></td>
+</tr>
+<tr>
+<td>6</td>
+<td>LLM 调用形态（messages / temperature / stream / JSON 输出 / 上下文前缀缓存）</td>
+<td>她&quot;像不像人&quot;全在这里；temperature=0 用于决策，0.4 用于说话</td>
+<td><code>agent.py:777</code>、<code>agent.py:1056</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="12-了解即可看得懂注释就行">1.2 了解即可（看得懂注释就行）</h3>
+<ul>
+<li><code>threading</code>：托盘定时循环、页面加载后的预热线程</li>
+<li><code>contextvars</code>：把&quot;这一轮是谁&quot;传给工具（比如按人抽签）</li>
+<li><code>pydantic</code>：工具参数校验</li>
+<li><code>pathlib</code> / <code>json</code> / JSONL</li>
+<li>Markdown + 内联 HTML（表情图是 base64）</li>
+</ul>
+<h3 id="13-可以完全不懂">1.3 可以完全不懂</h3>
+<p>chromadb 的存储引擎细节、fastembed 模型结构、Streamlit 前端协议、FastAPI（手机版用，本机不跑）。</p>
+<h3 id="14-当前环境实测">1.4 当前环境实测</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>项</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python</td>
+<td>3.13</td>
+</tr>
+<tr>
+<td>Streamlit</td>
+<td><strong>1.64.0</strong>（因此可用 <code>st.fragment(run_every=)</code>、<code>st.chat_input(accept_file=True)</code>、<code>st.segmented_control</code>）</td>
+</tr>
+<tr>
+<td>chromadb / openai</td>
+<td>1.5.9 / 1.30.0</td>
+</tr>
+<tr>
+<td>模型</td>
+<td><code>.env</code> 里的 <code>MODEL</code>，走 OpenAI 兼容端点（默认 MiniMax）</td>
+</tr>
+<tr>
+<td>语音</td>
+<td>本地 GPT-SoVITS <code>127.0.0.1:9880</code>，失败退回 MiniMax</td>
+</tr>
+<tr>
+<td>长期记忆</td>
+<td><strong>开启</strong>（<code>.env</code> 里没设 <code>XILIAN_LONG_TERM_MEMORY</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="2-后端总览">2. 后端总览</h2>
+<h3 id="21-四个进程">2.1 四个进程</h3>
+<pre><code>┌─ 托盘进程  pythonw launcher/tray.pyw ──────────────────────────┐
+│  单实例锁：命名互斥体 Global\XilianTraySingleton + 端口 8799    │
+│  职责：确保服务在跑 / 开窗口 / 五个定时线程 / 热键 / 右键菜单    │
+└───────────────┬─────────────────────────────────────────────────┘
+                │ spawn
+┌───────────────▼──── 服务进程  pythonw -m streamlit run app.py ─┐
+│  端口 8501    PID → logs/streamlit.pid                         │
+│  执行单元：每次交互重跑一遍 app.py                              │
+│  内存单例：client(OpenAI) / rag(chroma) / store(sqlite) /      │
+│            context_builder / style 缓存                        │
+└───────┬───────────────────────┬────────────────────────────────┘
+        │ 读写                   │ HTTP
+┌───────▼────────┐      ┌───────▼──────────┐
+│ sessions.db    │      │ 127.0.0.1:9880   │  本地 TTS（GPT-SoVITS）
+│ chroma_db/     │      │ 页面打开时预热    │
+│ *.json 状态文件 │      └──────────────────┘
+└────────────────┘
+        ▲
+        │ WebSocket
+┌───────┴──────────────────────────────┐
+│ Edge --app 窗口（独立 user-data-dir） │  ← 只是&quot;显示屏&quot;，不含逻辑
+└──────────────────────────────────────┘
+</code></pre>
+<p>四个进程互相独立，因此：</p>
+<ul>
+<li><strong>关窗口 ≠ 关服务</strong>：她的&quot;生活&quot;（托盘循环）还在继续</li>
+<li><strong>服务被杀了托盘会拉回来</strong>：<code>server_guard</code> 每 12 秒探一次健康</li>
+<li><strong>托盘退出后页面还在但不再更新</strong>：前端壳还在，WebSocket 已断</li>
+</ul>
+<h3 id="22-模块依赖谁-import-谁">2.2 模块依赖（谁 import 谁）</h3>
+<pre><code>app.py（Streamlit 页面）
+ ├─ config              路径/开关/日志/安全 JSON
+ ├─ session_store       会话、消息、总结、事实、心情、日记、收藏
+ ├─ text_utils          表情暗号、&lt;think&gt; 过滤、JSON 解析、TTS 文本清洗
+ ├─ trace_log           每轮执行轨迹（trace.jsonl）
+ ├─ summary_manager     中期总结
+ ├─ simple_agent.agent  react()：检索→决策循环→输出
+ │   ├─ context_builder  12 层提示词拼装 + 一轮一次的检索
+ │   │   └─ memory_rag   ChromaDB 8 个集合
+ │   └─ 工具：fortune / focus / web_read / video_text / session_store / chromadb
+ ├─ companion           主动关心（托盘调用）
+ ├─ curiosity           自己逛文章（托盘调用）
+ ├─ bookshelf           按章读书（托盘调用）
+ ├─ her_day / diary     她的&quot;今天&quot;与日记
+ └─ tts_local / media   声音与图片
+</code></pre>
+<h3 id="23-进程内单例只在启动时创建一次">2.3 进程内单例（只在启动时创建一次）</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>单例</th>
+<th>在哪</th>
+<th>为什么重要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>client</code>（OpenAI 客户端）</td>
+<td><code>agent.py:133</code></td>
+<td>所有模型调用共用</td>
+</tr>
+<tr>
+<td><code>rag</code>（MemoryRAG）</td>
+<td><code>memory_rag.py:634</code></td>
+<td>打开 ChromaDB、加载 embedding 模型（很慢）</td>
+</tr>
+<tr>
+<td><code>store</code>（SessionStore）</td>
+<td><code>session_store.py:1136</code></td>
+<td>数据库连接与 schema 初始化</td>
+</tr>
+<tr>
+<td><code>context_builder</code></td>
+<td><code>agent.py:698</code></td>
+<td>带检索缓存</td>
+</tr>
+<tr>
+<td><code>_STYLE_CACHE</code></td>
+<td><code>agent.py:36</code></td>
+<td><code>style.md</code> 按 mtime 缓存</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>这些在 Streamlit 里不会随重跑重建</strong>，所以&quot;改代码要重启&quot;针对的就是它们。</p>
+<h3 id="24-一条贯穿全项目的原则">2.4 一条贯穿全项目的原则</h3>
+<p><strong>任何一层出错都降级，绝不抛异常。</strong></p>
+<ul>
+<li><code>react</code> 保证不抛（异常变一段温柔的话 + <code>status=&quot;error&quot;</code>）</li>
+<li>检索失败 → 空串</li>
+<li>记忆写失败 → 只记 trace</li>
+<li>数据库打不开 → 退化成内存库</li>
+<li>模型不可用 → 兜底句子</li>
+</ul>
+<hr />
+<h2 id="3-网页是怎么打开的">3. 网页是怎么打开的</h2>
+<h3 id="31-从双击到粉色界面九步">3.1 从双击到粉色界面（九步）</h3>
+<pre><code>① 双击桌面「昔涟」
+② pythonw 启动 launcher/tray.pyw
+③ 单实例检查：互斥体 + 端口 8799
+     已有一个 → 只开窗口，然后退出
+④ ensure_server()
+     并发探测 8501~8510 的 GET /_stcore/health（含 200 + ok 才算活）
+     找到 → 复用
+     没有 → spawn launcher/start_xilian.pyw --no-browser --port 8501
+⑤ start_xilian.pyw：
+     bind 测试挑空闲端口 → 拼命令行 →
+     pythonw -m streamlit run app.py --server.port 8501
+             --server.headless true
+             --server.fileWatcherType none
+             --server.runOnSave false
+             --server.enableStaticServing true
+     PID 写入 logs/streamlit.pid；最多等 90 秒等健康检查
+⑥ 托盘 app_window.open_window()：
+     msedge.exe --app=http://127.0.0.1:8501 --user-data-dir=app_window_profile
+⑦ Edge 打开页面：HTTP 取前端壳 → WebSocket /_stcore/stream 建会话
+⑧ 服务端执行 app.py（这时&quot;她的代码&quot;才开始跑）
+⑨ 页面渲染完成
+</code></pre>
+<blockquote>
+<p><code>--app</code> 模式 = 独立应用窗口（无地址栏/标签页），任务栏图标是她头像。
+<code>--server.fileWatcherType none</code> = 刻意关掉&quot;保存即重跑&quot;，避免聊到一半页面自己刷新。</p>
+</blockquote>
+<h3 id="32-streamlit-的页面为什么活">3.2 Streamlit 的页面为什么&quot;活&quot;</h3>
+<pre><code>浏览器（前端 React 壳）                     服务进程
+   │ 1. GET /                                │
+   │ ──────────────────────────────────────► │  返回静态前端（不含数据）
+   │ 2. WebSocket /_stcore/stream            │
+   │ ◄──────────────────────────────────────►│  建立会话：session_state 归这条连接
+   │ 3. 发 rerun 事件                         │
+   │ ──────────────────────────────────────► │  4. 从上到下执行 app.py
+   │                                         │     import 不重跑（缓存）
+   │                                         │     global 变量重建
+   │                                         │     st.xxx() 变成&quot;指令&quot;
+   │ 5. ◄── delta 指令（文本/元素/属性）       │
+   │ 6. 前端按指令改 DOM                      │
+</code></pre>
+<p><strong>三个推论（全项目设计的根源）：</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>推论</th>
+<th>项目里的体现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每次交互整份脚本重跑</td>
+<td>对话必须存库；渲染消息每次都从库读（<code>app.py:1442</code> 上方注释）</td>
+</tr>
+<tr>
+<td>模块只 import 一次</td>
+<td>改 <code>agent.py</code> 必须重启；才有 <code>PROCESS_START</code> + mtime 检测 + &quot;立即重启&quot;按钮（<code>app.py:88</code>）</td>
+</tr>
+<tr>
+<td><code>session_state</code> 属于这条 WebSocket</td>
+<td>两个窗口各有各的当前会话；<code>?s=&lt;id&gt;</code> 让两个窗口看同一条会话（<code>app.py:221</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="33-页面第一次加载自动做的三件事">3.3 页面第一次加载自动做的三件事</h3>
+<ol>
+<li><code>rag.warm_up()</code>（后台线程）：预热中文 embedding，否则第一句话多等 2~5 秒</li>
+<li><code>diary.should_write()</code> → <code>write_due()</code>：该写日记就写一篇（1 次模型调用，弹 toast）</li>
+<li><code>tts_local.ensure_started()</code>（后台线程）：预拉本地语音服务（冷启动约 55 秒）</li>
+</ol>
+<h3 id="34-消息为什么会自己出现">3.4 消息为什么会&quot;自己出现&quot;</h3>
+<p><code>app.py:1425</code> 有一个 <code>@st.fragment(run_every=&quot;8s&quot;)</code> 的小片段：每 8 秒读一次最新消息 id，变了就 <code>st.rerun(scope=&quot;app&quot;)</code> 整页重画。<strong>没有 WebSocket 推送，是轮询 + 重画。</strong></p>
+<h3 id="35-关闭与重启">3.5 关闭与重启</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>动作</th>
+<th>实际行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>关窗口</td>
+<td>只杀 Edge 进程，服务与托盘继续</td>
+</tr>
+<tr>
+<td>托盘右键「退出」</td>
+<td>调 <code>stop_xilian.pyw</code>：先按 pid 杀，再按&quot;谁在听 8501~8510&quot;兜底杀</td>
+</tr>
+<tr>
+<td>桌面「重启昔涟」</td>
+<td>同一个脚本带 <code>--silent</code>：先停再起</td>
+</tr>
+<tr>
+<td>页面「立即重启」按钮</td>
+<td>拉 <code>launcher/restart_xilian.pyw</code>，页面等它回来</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="4-她做事的逻辑图">4. 她做事的逻辑图</h2>
+<h3 id="图-1｜一轮对话其实是两个-prompt两次调用">图 1｜一轮对话：其实是&quot;两个 prompt、两次调用&quot;</h3>
+<h4 id="1-a-时间线">1-A 时间线</h4>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>发生什么</th>
+<th>落在哪</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T0</td>
+<td>你按回车（或贴图 / 侧边栏&quot;问她这个文件&quot;）</td>
+<td><code>app.py</code> 输入区</td>
+</tr>
+<tr>
+<td>T1</td>
+<td>有图：缩到 ≤1024 → data URL；文件提问：正文只进 prompt</td>
+<td><code>media</code></td>
+</tr>
+<tr>
+<td>T2</td>
+<td>写 user 消息（<strong>只写&quot;短的那句&quot;</strong>）+ 自动起标题</td>
+<td><code>messages</code> 表</td>
+</tr>
+<tr>
+<td>T3</td>
+<td>取最近 <strong>3</strong> 条历史（<code>-4:-1</code>，故意排除本轮这条）</td>
+<td><code>messages</code> 表</td>
+</tr>
+<tr>
+<td>T4</td>
+<td><strong><code>react</code> 开始：<code>retrieve()</code> —— 整轮只检索这一次</strong></td>
+<td><code>chroma_db</code></td>
+</tr>
+<tr>
+<td>T5</td>
+<td><strong>调用①「决策」</strong>：拼大 prompt → 模型返回 JSON</td>
+<td>见 1-B</td>
+</tr>
+<tr>
+<td>T6</td>
+<td>命中工具 → 执行 → 结果放进 <code>&lt;tool_observations&gt;</code> → 回 T5（≤8 步）</td>
+<td>工具</td>
+</tr>
+<tr>
+<td>T7</td>
+<td>命中 <code>final</code> → 得到<strong>草稿</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>T8</td>
+<td>草稿 <strong>≤50 字</strong> → 原样发；否则 <strong>调用②「润色」</strong>（流式）</td>
+<td>见 1-C</td>
+</tr>
+<tr>
+<td>T9</td>
+<td>写 assistant 消息 → 写长期记忆 → 每 6 轮总结 → <code>st.rerun()</code></td>
+<td>三个存储</td>
+</tr>
+</tbody>
+</table></div>
+<p>关键：<strong>T5 会重复多次，但 T4 只发生一次。</strong> 所以&quot;检索成本&quot;是一轮一次，&quot;prompt 拼装成本&quot;是每步一次。</p>
+<h4 id="1-b-调用①决策的-prompt她能看到什么全在这里">1-B 调用①（决策）的 prompt：她&quot;能看到什么&quot;全在这里</h4>
+<pre><code>人设 system → 事实归属 → 语气卡 → 她自己 → 篇幅分寸
+→ 现在 → 回忆钩子 → 她的今天 → 在读的书 → 6 条原则 → 逛到的文章
+→ 关于伙伴的事实 → 收藏 → 日记 → 总结
+→ 检索结果（8 种）→ 心情花
+→ 历史 3 条 → 工具结果 → 本轮任务
+</code></pre>
+<p>顺序不是随意的：<strong>稳定的在前（吃上下文缓存），易变的在后</strong>。</p>
+<h4 id="1-c-调用②润色的-prompt记忆基本不在这里">1-C 调用②（润色）的 prompt：记忆基本不在这里</h4>
+<pre><code>现在 + 人设 + 性格 + 语言风格 + 语气卡
++ 草稿（draft_block，标注为&quot;事实&quot;）
++ 历史 3 条 + 本轮任务 + 工具结果
++ 铁律（不许改事实）/ 篇幅 / 链接规则 / 表情规则
+</code></pre>
+<blockquote>
+<p>⚠️ <strong>润色 prompt 里没有 facts、没有 summary、没有检索结果。</strong>
+她最后说出口的&quot;事实&quot;全部来自草稿 —— 这就是&quot;草稿即事实&quot;的实现方式。</p>
+</blockquote>
+<p>要点：</p>
+<ul>
+<li>只有&quot;短的那句&quot;进会话；文件正文只在这一轮发给模型（避免撑爆历史）</li>
+<li>只有用户话 &gt;5 字且回复 &gt;10 字才写长期记忆</li>
+<li>每 6 轮用户消息生成一次中期总结（水位线是消息主键，不是下标）</li>
+</ul>
+<h3 id="图-2｜工具决策与熔断">图 2｜工具决策与熔断</h3>
+<pre><code>每步：build_prompt（含 tool_desc）→ 模型输出 JSON
+   │
+   ├─ 解析失败 → 带&quot;只输出 JSON&quot;重试一次 → 仍失败 → status=parse_failed，跳出
+   ▼
+_normalize_decision()：type/action/kind 都认，tool/tool_name 都认，args 是字符串就 loads
+   │
+   ├─ type=tool
+   │   ① 同工具连续第 3 次？ → 拦（tool_streak_limit）
+   │   ② 同参数重复？        → 拦（duplicate_tool_call）
+   │   ③ pydantic 校验参数    → 失败返回 invalid_args
+   │   ④ run_tool 执行        → 异常变 {&quot;ok&quot;: false}
+   │   ⑤ 连续失败 2 次        → 熔断，跳出走 final
+   │   ⑥ 否则结果进 observations，回到循环
+   │
+   ├─ type=final → 记下答案，跳出
+   └─ 都不认识 → unknown_decision，计数 +1
+</code></pre>
+<h3 id="图-3｜记忆什么时候写什么时候被提及">图 3｜记忆：什么时候写、什么时候被提及</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>记忆项</th>
+<th>写在哪 / 何时写</th>
+<th>注入到哪次调用</th>
+<th>量</th>
+<th>有&quot;鼓励她提&quot;的引导吗</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>最近对话</td>
+<td><code>messages</code>，每轮</td>
+<td>①决策 <strong>+</strong> ②润色</td>
+<td>3 条</td>
+<td>无（就是上下文）</td>
+</tr>
+<tr>
+<td>阶段性总结</td>
+<td><code>summaries</code>，每 6 轮用户消息</td>
+<td>①</td>
+<td>≤3 条</td>
+<td>无</td>
+</tr>
+<tr>
+<td>聊天记忆</td>
+<td><code>chroma/xilian_memory</code>，每轮结束</td>
+<td>①</td>
+<td>3 条</td>
+<td>无（标为&quot;记忆碎片&quot;）</td>
+</tr>
+<tr>
+<td>故事设定 / 第一人称回忆 / 她的观点 / 她的原话 / 取舍原则 / 她读过的 / 读书笔记</td>
+<td>各自集合（导入脚本、她读到时）</td>
+<td>①</td>
+<td>各 1~2 条</td>
+<td><strong>有</strong>：每块后面括号里写着&quot;用这个口吻讲&quot;&quot;别念清单&quot;&quot;别当事实判决&quot;</td>
+</tr>
+<tr>
+<td>关于伙伴的事实</td>
+<td><code>facts</code> 表，模型在 final JSON 里顺手给</td>
+<td>①</td>
+<td>≤30 条</td>
+<td>无（当作确定事实）</td>
+</tr>
+<tr>
+<td>她的收藏</td>
+<td><code>favorites</code> 表，<code>save_favorite</code> 工具</td>
+<td>①</td>
+<td>≤6 条</td>
+<td>有（&quot;可以自然提，别像念清单&quot;）</td>
+</tr>
+<tr>
+<td>她的日记</td>
+<td><code>diary</code> 表，写日记时</td>
+<td>①</td>
+<td>最近 3 篇摘要</td>
+<td>有（&quot;可以自然提起，别逐字念&quot;）</td>
+</tr>
+<tr>
+<td>她的今天</td>
+<td><code>her_days.json</code>，每天/6 小时刷新</td>
+<td>① <strong>+</strong> 主动关心</td>
+<td>1 张</td>
+<td>有（&quot;聊今天的安排时可以用&quot;）</td>
+</tr>
+<tr>
+<td>正在读的书</td>
+<td><code>books_index.json</code></td>
+<td>①</td>
+<td>1 行</td>
+<td>有（&quot;别每句都提&quot;）</td>
+</tr>
+<tr>
+<td>逛到的文章</td>
+<td><code>curiosity_items.json</code></td>
+<td>①</td>
+<td>1 条</td>
+<td><strong>强</strong>（&quot;别硬塞&quot;，但有具体话题时点名让她提）</td>
+</tr>
+<tr>
+<td>回忆钩子</td>
+<td><code>callback_state.json</code>，5 小时冷却</td>
+<td>①</td>
+<td>0~1 条</td>
+<td><strong>强</strong>：50% 概率要求&quot;这次请尽量提一句&quot;</td>
+</tr>
+<tr>
+<td>你的心情花</td>
+<td><code>moods</code> 表</td>
+<td>①</td>
+<td>最近一周</td>
+<td>有（&quot;合适的时候体贴一句&quot;）</td>
+</tr>
+<tr>
+<td>语气卡</td>
+<td><code>style.md</code>（mtime 缓存）</td>
+<td>① <strong>+</strong> ②</td>
+<td>全文</td>
+<td>最高优先级</td>
+</tr>
+<tr>
+<td>现在几点</td>
+<td>代码生成</td>
+<td>① <strong>+</strong> ②</td>
+<td>1 行</td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>一句话：所有记忆只在&quot;决策&quot;那次调用里出现；润色那次只拿到草稿。</strong>
+所以&quot;她记不记得&quot;取决于 T5 的 prompt，&quot;她有没有说出来&quot;取决于润色时草稿里有没有。</p>
+</blockquote>
+<p><strong>为什么她有时一字不提</strong>，按概率从高到低：</p>
+<ol>
+<li>检索没命中（距离闸门把它拦了）→ 那块根本没进 prompt</li>
+<li><code>facts</code> 里没记（模型当时没给 <code>facts</code> 字段）</li>
+<li>回忆钩子在 5 小时冷却中，或这句已经提过 30 次里了</li>
+<li>prompt 里写着&quot;别每句都提&quot;&quot;别硬塞&quot;，她按分寸收敛了</li>
+</ol>
+<h3 id="图-4｜主动关心托盘触发">图 4｜主动关心（托盘触发）</h3>
+<pre><code>托盘 care_loop 每 600 秒
+   ▼
+companion.decide()
+   开关(companion_state.json) → 9:00~23:00 → 有会话？
+   → 今天次数 &lt; 2 → 距上次 &gt; 240 分钟
+   → 22 点后 &amp; 今天没说晚安 → &quot;night&quot;
+   → 8~11 点 &amp; 今天没聊     → &quot;morning&quot;
+   → 180 分钟没说话          → &quot;missing&quot;
+   都不满足 → 不发（写 tray.log：主动关心跳过：&lt;why&gt;）
+   ▼ 命中
+compose()：读她的今天 + 正在读的书 + 最近 4 条对话 → 模型写 20~35 字
+   ▼
+deliver()：写成一条 assistant 消息 + 更新计数/冷却
+   ▼
+Windows 通知气泡（托盘 notify）
+</code></pre>
+<h3 id="图-5｜逛一逛她自己找文章">图 5｜逛一逛（她自己找文章）</h3>
+<pre><code>托盘 curiosity_loop 每 300 秒，10~22 点，每小时一个 slot
+   ▼
+配额：今天分享 &lt;6 篇、阅读 &lt;10 页、距上次分享 &gt;90 分钟
+   ▼
+mood_gate()：读你今天种的心情花 → 门槛 3 分 或 4 分
+   ▼
+挑题（18 个兴趣题，避开最近 4 个）
+   → 先抓豆瓣书评列表页，失败才走搜索（博查 / 360-Bing 兜底）
+   ▼
+过滤：白名单域名、像文章页、排除题库/作业词、跳过见过的 URL
+   ▼
+read_page()（域名白名单 + 每日 10 页预算）→ 正文
+   ▼
+_judge()：模型打 1~5 分 + 三个要点 + 一句划线原句
+   ▼
+分数 &lt; 门槛 → 换下一篇（一次最多试 3 篇）
+   ▼ 通过
+_compose()：写&quot;为什么想给你看&quot;→ curiosity_items.json
+             摘录写进 xilian_reading（原文不直接进记忆）
+   ▼
+托盘通知气泡；之后聊天时她可能自己提起（next_hint）
+</code></pre>
+<h3 id="图-6｜读书按章">图 6｜读书（按章）</h3>
+<pre><code>托盘 books_loop 每 600 秒（21 点后生效）
+   ▼
+bookshelf.auto_read_tick()
+   有在读的书 → 读下一章 → 写读书笔记卡（xilian_book_notes）
+   没有       → 从书架挑一本开始
+   ▼
+进度写 books_index.json；章节标题成为 her_day 的素材
+</code></pre>
+<h3 id="图-7｜她的今天与日记">图 7｜&quot;她的今天&quot;与日记</h3>
+<pre><code>每天第一次需要时（6 小时过期刷新）
+   ▼
+her_day.today_card()：素材 = 今天的心情 + 读到第几章 + 今天分享的文章
+   → 模型写 2~3 句（第一人称）→ her_days.json
+   ▼
+注入 &lt;her_day&gt;；主动关心时也带上（让问候有具体内容）
+
+日记（diary）：打开应用时检查&quot;该写了&quot; → 写一篇 → toast
+   → &lt;her_diary&gt; 只注入最近 3 篇的摘要
+</code></pre>
+<h3 id="附一轮对话里到底调了几次模型">附：一轮对话里到底调了几次模型</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>调用</th>
+<th>次数</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>self_think_gate</code></td>
+<td>1</td>
+<td>只回 YES/NO，决定&quot;要不要想&quot;</td>
+</tr>
+<tr>
+<td><code>_chat_json</code></td>
+<td>1~3</td>
+<td>决策（temperature=0）</td>
+</tr>
+<tr>
+<td><code>generate_xilian_reply</code></td>
+<td>1</td>
+<td>润色（流式，temperature=0.4）</td>
+</tr>
+<tr>
+<td><code>_expand_query</code></td>
+<td>0~1</td>
+<td>关键词扩展（仅长句/疑问句，带缓存）</td>
+</tr>
+<tr>
+<td><code>maybe_summarize</code></td>
+<td>0~1</td>
+<td>每 6 轮一次</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="5-出问题怎么排查">5. 出问题怎么排查</h2>
+<p><strong>万能路径</strong>：先看 <code>trace.jsonl</code> 里那一轮的 <code>turn_id</code>（记录了这轮所有决策），再看日志，最后看表。</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>症状</th>
+<th>先查</th>
+<th>再看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>答错 / 没调工具</td>
+<td><code>trace.jsonl</code> 的 <code>decision</code> / <code>tool</code> / <code>observation</code></td>
+<td>提示是否被注入、是否撞熔断</td>
+</tr>
+<tr>
+<td>&quot;记得&quot;却想不起来</td>
+<td><code>trace.jsonl</code> 的 <code>retrieval</code>（命中数）</td>
+<td>集合条数、距离阈值、<code>memory_scope</code></td>
+</tr>
+<tr>
+<td>该说话没说</td>
+<td><code>logs/tray.log</code> 的 <code>主动关心跳过：...</code></td>
+<td><code>companion.decide</code> 的 <code>why</code></td>
+</tr>
+<tr>
+<td>回复变成道歉模板</td>
+<td><code>logs/streamlit.log</code></td>
+<td><code>status=error</code> 与异常堆栈</td>
+</tr>
+<tr>
+<td>没声音</td>
+<td><code>logs/tts_server.log</code>、<code>logs/streamlit.log</code></td>
+<td>本地服务是否存活、是否退回云端</td>
+</tr>
+<tr>
+<td>改了代码没生效</td>
+<td>页面顶部黄色警告</td>
+<td>点&quot;立即重启&quot;</td>
+</tr>
+<tr>
+<td>窗口&quot;拒绝连接&quot;</td>
+<td>托盘是否在跑</td>
+<td><code>server_guard</code> 12 秒内自动拉起</td>
+</tr>
+</tbody>
+</table></div>
+<p>常用只读命令：</p>
+<pre><code class="language-powershell"># 最近的执行轨迹（一行一个 JSON）
+Get-Content trace.jsonl -Tail 30
+
+# 最近 10 条消息（路径按实际 Python 安装位置改）
+python -c &quot;import sqlite3;c=sqlite3.connect('sessions.db');[print(r) for r in c.execute('select id,role,substr(content,1,60) from messages order by id desc limit 10')]&quot;
+
+# 日志
+Get-Content logs/streamlit.log -Tail 40
+Get-Content logs/tray.log -Tail 40
+</code></pre>
+<hr />
+<h2 id="6-建议的阅读顺序">6. 建议的阅读顺序</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>步</th>
+<th>读什么</th>
+<th>目标</th>
+<th>自检</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>config.py</code></td>
+<td>路径、开关、默认值</td>
+<td>说出&quot;长期记忆在哪开&quot;</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>session_store.py</code> 的 <code>SCHEMA</code></td>
+<td>9 张表各存什么</td>
+<td>画出表关系</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>text_utils.py</code></td>
+<td>表情暗号、<code>&lt;think&gt;</code> 过滤、JSON 解析</td>
+<td>解释为什么 <code>~</code> 要变 <code>♪</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>context_builder.py</code> 的 <code>build()</code></td>
+<td>她的人格怎么拼出来</td>
+<td>按顺序背出 12 段</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>agent.py</code> 的 <code>react()</code></td>
+<td>决策循环 + 输出阶段</td>
+<td>说清 <code>fact_direct</code> 与润色的分界</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>agent.py</code> 的 <code>generate_xilian_reply()</code></td>
+<td>草稿优先级</td>
+<td>说清&quot;事实不许改、修辞随便&quot;</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>app.py:1484</code> 之后</td>
+<td>桌面版编排与 rerun</td>
+<td>说出 rerun 后为什么要重读库</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>launcher/tray.pyw</code>、<code>companion.py</code>、<code>curiosity.py</code></td>
+<td>她的&quot;生活&quot;从哪来</td>
+<td>说出&quot;为什么关窗口她还在&quot;</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="附录-a文件清单">附录 A：文件清单</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app.py</code></td>
+<td>电脑版界面与&quot;一轮对话&quot;的编排</td>
+</tr>
+<tr>
+<td><code>simple_agent/agent.py</code></td>
+<td>大脑：工具、JSON 决策循环、润色</td>
+</tr>
+<tr>
+<td><code>context_builder.py</code></td>
+<td>12 层提示词拼装、一轮一次检索</td>
+</tr>
+<tr>
+<td><code>memory_rag.py</code></td>
+<td>长期记忆（ChromaDB 8 个集合、距离闸门）</td>
+</tr>
+<tr>
+<td><code>zh_embedding.py</code></td>
+<td>中文 embedding（bge-small-zh）</td>
+</tr>
+<tr>
+<td><code>session_store.py</code></td>
+<td>会话/消息/总结/事实/心情/里程碑/日记/收藏</td>
+</tr>
+<tr>
+<td><code>summary_manager.py</code></td>
+<td>中期总结（每 6 轮）</td>
+</tr>
+<tr>
+<td><code>trace_log.py</code></td>
+<td>每轮执行轨迹（JSONL，8MB 轮转）</td>
+</tr>
+<tr>
+<td><code>text_utils.py</code></td>
+<td>表情暗号、<code>&lt;think&gt;</code> 过滤、JSON 解析、TTS 文本清洗</td>
+</tr>
+<tr>
+<td><code>config.py</code></td>
+<td>路径、开关、日志、安全 JSON 读写</td>
+</tr>
+<tr>
+<td><code>companion.py</code></td>
+<td>主动关心决策树</td>
+</tr>
+<tr>
+<td><code>curiosity.py</code></td>
+<td>自己逛文章（打分 + 心情门槛）</td>
+</tr>
+<tr>
+<td><code>bookshelf.py</code></td>
+<td>按章读书</td>
+</tr>
+<tr>
+<td><code>her_day.py</code> / <code>diary.py</code></td>
+<td>她的&quot;今天&quot;与日记</td>
+</tr>
+<tr>
+<td><code>callback.py</code> / <code>journal.py</code></td>
+<td>回忆钩子、你的心情花</td>
+</tr>
+<tr>
+<td><code>focus.py</code> / <code>fortune.py</code></td>
+<td>专注番茄钟、涟漪签</td>
+</tr>
+<tr>
+<td><code>tts_local.py</code> / <code>tts.py</code></td>
+<td>本地 GPT-SoVITS 客户端 / 云端语音</td>
+</tr>
+<tr>
+<td><code>launcher/tray.pyw</code></td>
+<td>托盘：守护 + 五个定时循环 + 热键</td>
+</tr>
+<tr>
+<td><code>launcher/start_xilian.pyw</code></td>
+<td>启动 Streamlit（挑端口、等健康、写 pid）</td>
+</tr>
+<tr>
+<td><code>launcher/app_window.py</code></td>
+<td>用 Edge <code>--app</code> 打开独立窗口</td>
+</tr>
+<tr>
+<td><code>launcher/stop_xilian.pyw</code> / <code>restart_xilian.pyw</code></td>
+<td>停止 / 重启</td>
+</tr>
+<tr>
+<td><code>selfcheck.py</code> / <code>api_selftest.py</code></td>
+<td>自检（离线、不花钱）</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="附录-b术语与端口">附录 B：术语与端口</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>名词</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8501</td>
+<td>Streamlit 服务的端口（她&quot;本体&quot;）</td>
+</tr>
+<tr>
+<td>8799</td>
+<td>托盘的单实例锁端口</td>
+</tr>
+<tr>
+<td>9880</td>
+<td>本地 TTS（GPT-SoVITS）</td>
+</tr>
+<tr>
+<td>8790</td>
+<td>QQ 桥（可选）</td>
+</tr>
+<tr>
+<td><code>/_stcore/health</code></td>
+<td>Streamlit 健康检查，返回含 <code>ok</code> 即活</td>
+</tr>
+<tr>
+<td><code>session_state</code></td>
+<td>Streamlit 的&quot;这条连接的内存&quot;，重跑不丢、关页面就丢</td>
+</tr>
+<tr>
+<td><code>session_id</code></td>
+<td>数据库里的会话标识，和窗口不是一对一</td>
+</tr>
+<tr>
+<td><code>turn_id</code></td>
+<td>一轮对话的编号（<code>20261026-164419-a1b2c3</code>）</td>
+</tr>
+<tr>
+<td><code>owner</code></td>
+<td>数据归属；<strong>桌面版恒为 <code>local</code></strong></td>
+</tr>
+<tr>
+<td><code>scope</code></td>
+<td>记忆范围：<code>shared</code>（跨会话）/<code>session</code>（只本会话）</td>
+</tr>
+</tbody>
+</table></div>
+
+</main>
+<a id="totop" href="#top" aria-label="回到顶部">↑</a>
+<script>
+  document.body.id = "top";
+  var t = document.getElementById("totop");
+  t.style.display = "none";
+  addEventListener("scroll", function () {
+    t.style.display = scrollY > 600 ? "block" : "none";
+  }, { passive: true });
+</script>
+</body>
+</html>

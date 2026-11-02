@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ast
+import contextvars
 import datetime
 import json
 import operator
@@ -26,6 +27,70 @@ import re
 import sys
 import time
 import urllib.parse
+
+# 当前这一轮是谁在说话（工具里要用到 owner，比如"按人抽签"）。
+# 用 contextvars 而不是全局变量：多线程/多请求同时跑也不会串人。
+_OWNER_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("xilian_owner", default="local")
+
+# 语气卡（style.md）：她"怎么说话"的最高优先级设定，改文件即生效，人设原文不动
+_STYLE_CACHE: dict = {"mtime": None, "text": ""}
+
+
+def _think_extra(think: bool = False) -> dict:
+    """只有 MiniMax 需要 extra_body 关思考；换别的模型就返回空，免得不认这个字段。"""
+    try:
+        import config as _cfg
+
+        url = (_cfg.base_url() or "").lower()
+    except Exception:
+        url = ""
+    if "minimax" not in url:
+        return {}
+    return {} if think else {"thinking": {"type": "disabled"}}
+
+
+def plain_completion(prompt: str, temperature: float = 0.85, max_tokens: int = 1400, image: str = "") -> str:
+    """纯写作通道：不做工具决策、不做"1~3 句"的聊天润色，专门写长文（日记/周记/信）。
+
+    聊天那套润色规则会把长文压成两三句，所以长文必须走这里。
+    失败返回空字符串，绝不抛异常。
+    """
+    if client is None:
+        return ""
+    try:
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=[{"role": "user", "content": _user_content(prompt, image)}],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            # 关掉"思考"：不关的话 2600 token 会被 <think> 吃光，返回空
+            extra_body=_think_extra(False),
+        )
+        choices = getattr(response, "choices", None)
+        text = (choices[0].message.content or "") if choices else ""
+        try:
+            from text_utils import strip_thinking
+
+            return strip_thinking(str(text or "")).strip()
+        except Exception:
+            return str(text or "").strip()
+    except Exception as exc:
+        get_logger().warning("纯写作调用失败：%s", exc)
+        return ""
+
+
+def style_card() -> str:
+    """读取项目根目录的 style.md（带修改时间缓存）。读不到就返回空，不影响对话。"""
+    try:
+        path = config.BASE_DIR / "style.md"
+        mtime = path.stat().st_mtime
+        if _STYLE_CACHE.get("mtime") == mtime:
+            return str(_STYLE_CACHE.get("text") or "")
+        text = path.read_text(encoding="utf-8").strip()
+        _STYLE_CACHE.update({"mtime": mtime, "text": text})
+        return text
+    except Exception:
+        return ""
 
 # 允许 `python simple_agent/agent.py` 这种「从包内目录直接运行」的方式
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,12 +106,58 @@ import trace_log
 from config import get_logger
 from context_builder import ContextBuilder
 from memory_rag import rag  # noqa: F401  （保持旧代码的导入位置与语义）
-from text_utils import ThinkStripper, parse_first_json_object
+from text_utils import ThinkStripper, available_sticker_codes, parse_first_json_object
 
 # 【绝对路径锁定】日志文件永远写在项目根目录
 TRACE_FILE = config.TRACE_FILE
 
 # 行为常量（与原逻辑保持一致）
+_TASTE_WORDS = (
+    "喜欢",
+    "爱吃",
+    "最爱",
+    "偏好",
+    "口味",
+    "讨厌吃",
+    "不喜欢吃",
+)
+
+_EMOTION_WORDS = (
+    "难过",
+    "难受",
+    "想哭",
+    "哭了",
+    "撑不住",
+    "崩溃",
+    "压力",
+    "焦虑",
+    "抑郁",
+    "失败",
+    "没用",
+    "没人在意",
+    "没人需要",
+    "没有人",
+    "没人",
+    "不被需要",
+    "多余",
+    "没有意义",
+    "没意义",
+    "想消失",
+    "好累",
+    "心累",
+    "孤独",
+    "委屈",
+    "搞砸",
+    "后悔",
+    "自责",
+    "不想活",
+    "没意思",
+    "活不下去",
+)
+
+_NO_WRITE = (__import__("os").environ.get("XILIAN_NO_WRITE", "") or "") in ("1", "true", "on")
+
+
 FACT_ANSWER_MAX_CHARS = 50          # ≤50 字视为纯事实回答，直接输出，不给二次润色的机会
 MAX_CONSECUTIVE_TOOL_FAILURES = 2   # 工具连续失败到这个次数就停止空转，直接回答
 DEFAULT_MAX_STEPS = 8
@@ -72,6 +183,19 @@ def _make_client() -> OpenAI | None:
         get_logger().warning("未找到 API Key（OPENAI_API_KEY / MINIMAX_API_KEY），对话功能不可用。")
         return None
     try:
+        _proxy = ""
+        try:
+            _proxy = config.api_proxy()
+        except Exception:
+            _proxy = ""
+        if _proxy:
+            import httpx
+
+            return OpenAI(
+                api_key=key,
+                base_url=config.base_url(),
+                http_client=httpx.Client(proxy=_proxy, timeout=180.0),
+            )
         return OpenAI(api_key=key, base_url=config.base_url())
     except Exception as exc:
         get_logger().warning("初始化模型客户端失败：%s", exc)
@@ -259,7 +383,7 @@ def search_web(query: str):
         # 提取搜索结果
         results = []
         if "data" in data and "webPages" in data["data"]:
-            for item in (data["data"]["webPages"].get("value") or [])[:3]:
+            for item in (data["data"]["webPages"].get("value") or [])[:8]:
                 results.append(
                     {
                         "title": item.get("name"),
@@ -269,6 +393,23 @@ def search_web(query: str):
                 )
         return {"ok": True, "results": results}
     except Exception as e:
+        # Python 的 SSL 栈偶尔连不上博查（curl 能连）→ curl 兜底，再退到免 API 搜索
+        try:
+            import bocha_curl
+
+            fallback = bocha_curl.bocha(query, 8)
+            if fallback:
+                return {"ok": True, "results": fallback, "via": "bocha-curl"}
+        except Exception:
+            pass
+        try:
+            import web_search as _ws
+
+            alt = _ws.search(query, 5)
+            if alt:
+                return {"ok": True, "results": alt, "via": "bing-360"}
+        except Exception:
+            pass
         return {"ok": False, "error": str(e)}
 
 
@@ -324,6 +465,395 @@ class SearchMusicInput(BaseModel):
     query: str = Field(description="歌名或歌手", min_length=1, max_length=100)
 
 
+class DrawFortuneInput(BaseModel):
+    """抽「涟漪签」：不需要任何参数（一天一签，按人+日期确定）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class StartFocusInput(BaseModel):
+    """开始一段专注（番茄钟）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: int = Field(default=25, ge=5, le=180, description="专注多少分钟，默认 25")
+    task: str = Field(default="", max_length=80, description="这一轮要做什么（可留空）")
+
+class SaveFavoriteInput(BaseModel):
+    """把她想记住的东西存进收藏。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=200, description="要记住的东西本身（一句话/歌名/网页标题/你送的东西）")
+    kind: str = Field(default="thing", max_length=24, description="类型：line（句子/台词）/ song（歌）/ quote（伙伴说的话）/ place（地方）/ thing（其他）")
+    note: str = Field(default="", max_length=200, description="她自己的一句感想（可留空）")
+
+
+class ReadPageInput(BaseModel):
+    """读一个网页（只看正文，不看图片/脚本）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=8, max_length=500, description="要读的网页地址（http/https）")
+
+
+class SaveReadingNoteInput(BaseModel):
+    """把读到的东西用自己的话记下来。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    gist: str = Field(min_length=1, max_length=200, description="你自己的一句话总结：你记住了什么")
+    source: str = Field(default="", max_length=200, description="来源网址（可空）")
+    title: str = Field(default="", max_length=120, description="页面标题（可空）")
+    quote: str = Field(default="", max_length=80, description="你最想留下的那一句原文（照抄，可空）")
+
+
+class ListenMusicInput(BaseModel):
+    url: str = Field(..., description="B 站视频链接")
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReadVideoInput(BaseModel):
+    """读一个 B 站视频（只看"说出来的话"）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=8, max_length=500, description="B 站视频地址（BV 号链接或 b23 短链）")
+    focus: str = Field(
+        default="",
+        max_length=60,
+        description="可选：想看的具体细节/关键词，例如「第 3 章讲了什么」；留空则返回整段摘要",
+    )
+
+
+def start_focus(minutes: int = 25, task: str = "") -> dict:
+    """开始专注：记下结束时间，客户端据此显示倒计时。"""
+    try:
+        import focus
+
+        return focus.start(_OWNER_VAR.get(), minutes=minutes, task=task)
+    except Exception as exc:
+        return {"ok": False, "error": f"没能开始专注: {str(exc)[:200]}"}
+
+
+def _mmss(sec) -> str:
+    try:
+        sec = int(sec or 0)
+    except Exception:
+        sec = 0
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def search_video(keyword: str, limit: int = 5) -> dict:
+    """在 B 站搜视频，返回标题/时长/UP 主/链接（搜的是视频，不下载、不看画面）。
+
+    找到后如果想聊内容，再用 read_video 读它的转写（只有前 3.5 分钟，除非配了 cookie）。
+    """
+    import re as _re
+
+    import requests as _rq
+
+    kw = (keyword or "").strip()
+    if not kw:
+        return {"ok": False, "error": "没有关键词"}
+    n = max(1, min(int(limit or 5), 10))
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        ),
+        "Referer": "https://www.bilibili.com/",
+    }
+    # 带上登录 cookie：B 站搜索不带 cookie 会被风控（返回空 / 412）
+    try:
+        import config as _cfg
+
+        _sess = _cfg.env("BILI_SESSDATA") or ""
+        if _sess:
+            headers["Cookie"] = f"SESSDATA={_sess}"
+    except Exception:
+        pass
+    try:
+        resp = _rq.get(
+            "https://api.bilibili.com/x/web-interface/search/type",
+            params={"search_type": "video", "keyword": kw, "page": 1},
+            headers=headers,
+            timeout=20,
+        )
+        data = resp.json()
+    except Exception as exc:
+        return {"ok": False, "error": f"搜索失败：{exc}"}
+
+    rows = ((data.get("data") or {}).get("result") or [])[:n]
+    if not rows:
+        return {"ok": False, "error": "没搜到视频"}
+
+    def _clean(text: str) -> str:
+        return _re.sub(r"<[^>]+>", "", str(text or "")).replace("&quot;", '"').strip()
+
+    out = []
+    for v in rows:
+        bvid = v.get("bvid") or ""
+        dur = v.get("duration") or ""
+        out.append(
+            {
+                "title": _clean(v.get("title"))[:60],
+                "bvid": bvid,
+                "url": f"https://www.bilibili.com/video/{bvid}" if bvid else "",
+                "duration": dur,
+                "author": _clean(v.get("author"))[:20],
+                "play": v.get("play"),
+            }
+        )
+    return {"ok": True, "keyword": kw, "count": len(out), "videos": out}
+
+
+def listen_music(url: str) -> dict:
+    """听一首歌（B 站链接）：拉下音轨，算出调性/速度/明暗/起伏，讲感受用。
+
+    注意：她听不见声音，这是"量"出来的特征。
+    """
+    try:
+        import music_url
+
+        info = music_url.listen(url)
+        if not info.get("ok"):
+            return {"ok": False, "error": info.get("error") or "没听成"}
+        return {
+            "ok": True,
+            "title": info.get("title") or "",
+            "seconds": info.get("seconds"),
+            "key": info.get("key"),
+            "tempo": info.get("tempo"),
+            "brightness": info.get("brightness"),
+            "dynamics": info.get("dynamics"),
+            "trend": info.get("trend"),
+            "mood": info.get("mood"),
+            "hint": "用你的方式说感受；不要报 BPM 数字，不要编歌词或乐器",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"听歌失败：{type(exc).__name__}: {exc}"}
+
+
+def read_video(url: str, focus: str = "") -> dict:
+    """读 B 站视频里"说出来的话"。
+
+    - 默认：边读边总结（分块摘要），只把摘要带进对话 —— 长视频不再被 6000 字硬截断
+    - focus：追问细节时用，按关键词挑相关段落**原文**返回
+    """
+    try:
+        import video_summary
+        import video_text
+    except Exception as exc:
+        return {"ok": False, "error": f"读视频失败：{exc}"}
+
+    try:
+        r = video_text.get_text(url)
+    except Exception as exc:
+        return {"ok": False, "error": f"读视频失败：{exc}"}
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "读不出来"}
+
+    title = r.get("title") or ""
+    segs = r.get("segments") or []
+    text = (r.get("text") or "").strip()
+    base = {
+        "ok": True,
+        "title": title,
+        "source": r.get("source"),
+        "duration": _mmss(r.get("duration")),
+        "full_chars": len(text),
+        "segments": len(segs),
+    }
+
+    # 追问模式：只回相关段落原文
+    if (focus or "").strip():
+        picked = video_text.pick_segments(segs, focus, limit=12)
+        body = video_text.render_segments(picked)
+        return {**base, "mode": "focus", "focus": focus, "chars": len(body), "text": body[:4000]}
+
+    # 短内容：给原文比摘要更省，也更准
+    if len(text) <= video_summary.MIN_CHARS_TO_SUMMARIZE:
+        return {**base, "mode": "full", "chars": len(text), "text": text[:3000]}
+
+    summary = video_summary.summarize(title, segs, url=url, bvid=r.get("bvid") or "")
+    if summary:
+        try:
+            video_summary.remember(title, url, summary)
+        except Exception:
+            pass
+        return {
+            **base,
+            "mode": "summary",
+            "chars": len(summary),
+            "text": summary,
+            "hint": "这是分段摘要（全文已缓存）。要细节就带 focus 再读一次，focus 写具体的关键词或问题。",
+        }
+
+    # 摘要失败：退回"前 3000 字"，并明确告诉她这是被截断的
+    return {
+        **base,
+        "mode": "truncated",
+        "chars": min(len(text), 3000),
+        "text": text[:3000],
+        "truncated": True,
+        "hint": f"摘要没成功，这里只给了开头 3000 字（全篇约 {len(text)} 字），要后面部分就用 focus 再读。",
+    }
+
+
+def decode_text(text: str, kind: str = "auto") -> dict:
+    """把编码过的字符串解出来（base64 / hex / url）。解不出来就老实说解不出来。"""
+    import base64
+    import binascii
+    import re as _re
+    from urllib.parse import unquote
+
+    raw = (text or "").strip()
+    # 去掉"解码"这类词和中文标点，只留编码本体
+    m = _re.search(r"[A-Za-z0-9+/=_-]{6,}", raw)
+    token = m.group(0) if m else raw
+    kind = (kind or "auto").lower()
+
+    def _b64(s: str) -> str:
+        pad = "=" * (-len(s) % 4)
+        return base64.b64decode(s + pad).decode("utf-8", "replace")
+
+    attempts = []
+    if kind in ("auto", "base64"):
+        attempts.append(("base64", lambda: _b64(token)))
+        attempts.append(("base64url", lambda: _b64(token.replace("-", "+").replace("_", "/"))))
+    if kind in ("auto", "hex"):
+        attempts.append(("hex", lambda: binascii.unhexlify(token).decode("utf-8", "replace")))
+    if kind in ("auto", "url") and "%" in token:
+        attempts.append(("url", lambda: unquote(token)))
+
+    for name, fn in attempts:
+        try:
+            out = fn()
+        except Exception:
+            continue
+        # 过滤：至少一半可打印，且不能和原文一模一样（否则等于没解）
+        printable = sum(1 for ch in out if ch.isprintable())
+        if out and out != token and printable / max(1, len(out)) > 0.8:
+            return {"ok": True, "kind": name, "text": out[:500], "chars": len(out)}
+    return {"ok": False, "error": "这个解不出来（不是常见编码，或被我截断了）"}
+
+
+def read_page(url: str) -> dict:
+    """读网页正文（白名单/不信任包裹/每日预算都在 web_read 里）。"""
+    try:
+        import web_read
+
+        result = web_read.read(url)
+        # 读完就留一小段摘录（≤500 字），这样以后问细节时有据可查、不用猜
+        if result.get("ok"):
+            try:
+                import time
+
+                import chromadb
+
+                import config
+                from zh_embedding import ZhEmbeddingFunction
+
+                client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+                col = client.get_or_create_collection(
+                    "xilian_reading", embedding_function=ZhEmbeddingFunction()
+                )
+                excerpt = " ".join((result.get("text") or "").split())[:500]
+                col.add(
+                    ids=[f"reading_raw_{int(time.time() * 1000)}"],
+                    documents=[
+                        f"【她读过的原文摘录】{result.get('title') or url}\n摘录：{excerpt}"
+                    ],
+                    metadatas=[
+                        {
+                            "source": str(url)[:200],
+                            "title": str(result.get("title") or "")[:120],
+                            "raw": 1,
+                        }
+                    ],
+                )
+            except Exception:
+                pass
+        return result
+    except Exception as exc:
+        return {"ok": False, "error": f"读取失败: {str(exc)[:150]}"}
+
+
+def save_reading_note(gist: str, source: str = "", title: str = "", quote: str = "") -> dict:
+    """把"她读到的"写成她自己的笔记卡（这是网络内容唯一的落地方式）。"""
+    try:
+        import time
+
+        import chromadb
+
+        import config
+        from zh_embedding import ZhEmbeddingFunction
+
+        text = (gist or "").strip()
+        if not text:
+            return {"ok": False, "error": "笔记是空的"}
+
+        client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+        col = client.get_or_create_collection(
+            "xilian_reading", embedding_function=ZhEmbeddingFunction()
+        )
+        note_id = f"reading_{int(time.time() * 1000)}"
+        day = time.strftime("%Y-%m-%d")
+        _q = (quote or "").strip()
+        doc = (
+            f"【她读到的】{text}"
+            + (f"\n划线：{_q[:80]}" if _q else "")
+            + f"\n来源：{(title or source or '网上')[:80]}｜{day}"
+        )
+        col.add(
+            ids=[note_id],
+            documents=[doc],
+            metadatas=[{"source": (source or "")[:200], "title": (title or "")[:120], "day": day}],
+        )
+        return {"ok": True, "id": note_id, "total": col.count(), "gist": text}
+    except Exception as exc:
+        return {"ok": False, "error": f"记录失败: {str(exc)[:150]}"}
+
+
+def save_favorite(content: str, kind: str = "thing", note: str = "") -> dict:
+    """她的收藏夹：把想记住的东西存起来（重复会去重）。"""
+    if _NO_WRITE:
+        return {"ok": True, "dry_run": True, "hint": "调试模式：这条没有真的存"}
+    try:
+        from session_store import store
+
+        owner = _OWNER_VAR.get() or "local"
+        if store.find_favorite(owner, content):
+            return {
+                "ok": True,
+                "already": True,
+                "hint": "这条已经在收藏里啦，不用再存一次，直接跟伙伴说话就好",
+                "content": content,
+            }
+        rowid = store.add_favorite(owner, content, kind=kind, note=note, source="chat")
+        if not rowid:
+            return {"ok": False, "error": "没存下来（内容为空？）"}
+        total = store.count_favorites(owner)
+        return {"ok": True, "id": rowid, "total": total, "content": content}
+    except Exception as exc:
+        return {"ok": False, "error": f"收藏失败: {str(exc)[:150]}"}
+
+
+def draw_fortune() -> dict:
+    """抽今天的涟漪签。同一人同一天永远是同一支签（不落记忆、不调用模型）。"""
+    try:
+        import fortune
+
+        result = fortune.draw(owner=_OWNER_VAR.get())
+        if not result.get("ok"):
+            return {"ok": False, "error": result.get("error") or "抽签失败"}
+        return {"ok": True, **result}
+    except Exception as exc:
+        return {"ok": False, "error": f"抽签失败: {str(exc)[:200]}"}
+
+
 TOOLS = {
     "get_time": {
         "fn": get_time,
@@ -357,9 +887,64 @@ TOOLS = {
     },
     "search_music": {
         "fn": search_music,
-        "desc": "搜索歌曲或音乐。参数 query。",
+        "desc": "搜索歌曲或音乐（返回网易云/B站搜索链接）。参数 query。**只在伙伴明确要听歌、找歌、放首歌时才用**；如果只是顺口提到一首歌（比如「期待你弹《昔涟》」），不要搜，直接回答就好。",
         "args": {"query": "string"},
         "input_model": SearchMusicInput,
+    },
+    "draw_fortune": {
+        "fn": draw_fortune,
+        "desc": "抽今日「涟漪签」（一天一签，无需参数）。伙伴说抽签、占卜、看运势时用它。",
+        "args": {},
+        "input_model": DrawFortuneInput,
+    },
+    "start_focus": {
+        "fn": start_focus,
+        "desc": "开始一段专注/番茄钟。参数 minutes（默认25）、task（这轮要做什么，可空）。伙伴说陪你专注、陪你写代码、番茄钟时用它。",
+        "args": {"minutes": "int（默认25）", "task": "string（可空）"},
+        "input_model": StartFocusInput,
+    },
+    "decode_text": {
+        "fn": decode_text,
+        "desc": "解开编码过的字符串（base64 / hex / URL 编码）。伙伴说「解码 xxx」「这串是什么」时用；不要自己心算，一定调这个工具。",
+        "args": {"text": "string", "kind": "string（auto/base64/hex/url，可空）"},
+    },
+    "read_page": {
+        "fn": read_page,
+        "desc": "读一个网页的正文（只能读 http/https；内网/本地/成人站会被拒绝；每天最多 10 页）。读到的是**别人的说法**，看完请用 save_reading_note 用你自己的话记一句。**读之前先问伙伴**「要不要人家去看看这条？」，得到同意、或伙伴直接给了链接时才读。",
+        "args": {"url": "string"},
+        "input_model": ReadPageInput,
+    },
+    "search_video": {
+        "fn": search_video,
+        "desc": "在 B 站按关键词搜视频，返回几条结果的标题/时长/UP 主/链接。伙伴说「帮我找个视频」「有没有讲 XX 的视频」时用；搜到后想聊内容再用 read_video 读转写。",
+        "args": {"keyword": "string", "limit": "int（默认5）"},
+    },
+    "listen_music": {
+        "fn": listen_music,
+        "desc": (
+            "听一首歌：给 B 站视频链接。会拉下音轨算出调性/速度/明暗/起伏，"
+            "再用你自己的话讲感受。伙伴发来「听听这首/这首歌」+ 链接时用。"
+        ),
+        "args": {"url": "string（B 站视频链接）"},
+        "input_model": ListenMusicInput,
+    },
+    "read_video": {
+        "fn": read_video,
+        "desc": "读 B 站视频里说的话（只看文字，不看画面）。默认返回**分段摘要**（长视频也覆盖全程）；伙伴追问细节时，带 focus 传一个具体关键词或问题再读一次，会返回相关段落原文。伙伴发来 B 站链接、问「这视频讲了什么」时用它。",
+        "args": {"url": "string", "focus": "string（可空）"},
+        "input_model": ReadVideoInput,
+    },
+    "save_reading_note": {
+        "fn": save_reading_note,
+        "desc": "把读到的内容用你自己的一句话记下来（会存进「她读过的」，以后能想起来）。参数 gist（你记住了什么）、source（网址，可空）、title（标题，可空）。",
+        "args": {"gist": "string", "source": "string", "title": "string"},
+        "input_model": SaveReadingNoteInput,
+    },
+    "save_favorite": {
+        "fn": save_favorite,
+        "desc": "把值得记住的东西收进「她的收藏」：你说的话、喜欢的歌、一起看过的地方、她收到的小礼物。参数 content（内容）、kind（line/song/quote/place/thing）、note（她的一句感想，可空）。伙伴说「记住这个」「这首歌唱给你」，或她自己很想留住的时刻，可以用它。",
+        "args": {"content": "string", "kind": "string", "note": "string（可空）"},
+        "input_model": SaveFavoriteInput,
     },
 }
 
@@ -406,30 +991,117 @@ def run_tool(tool_name: str, args: dict) -> dict:
 context_builder = ContextBuilder()
 
 
-def build_prompt(task, observations, history, retrieval=None):
+def build_prompt(task, observations, history, retrieval=None, session_id=None, memory_scope=None, owner=None):
     # 动态生成工具的说明，传给 context_builder
     tool_desc = "\n".join(
         f"- {name}: {info['desc']} 参数: {json.dumps(info['args'], ensure_ascii=False)}"
         for name, info in TOOLS.items()
     )
+    # 伙伴最近的心情花（她"记得"你最近过得怎么样）—— 取不到就当没有
+    journal_text = ""
+    try:
+        import journal
+
+        journal_text = journal.weekly_summary(owner or "local")
+    except Exception:
+        journal_text = ""
     return context_builder.build(
         task=task,
         history=history,
         observations=observations,
         tool_desc=tool_desc,
         retrieval=retrieval,
+        session_id=session_id,
+        memory_scope=memory_scope or config.MEMORY_SCOPE_SHARED,
+        owner=owner,
+        journal=journal_text,
+        style=style_card(),
     )
 
 
 # ================= 解析器 =================
-def _chat_json(prompt: str):
+def _user_content(prompt: str, image: str | None = None):
+    """组装发给模型的内容。
+
+    没有图片时就是一段纯文本（保持原样）；
+    有图片时用 OpenAI 兼容的"多模态"格式：一段文字 + 一张图（data URL）。
+    """
+    if not image:
+        return prompt
+    return [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": image}},
+    ]
+
+
+_SELF_THINK_PROMPT = """伙伴刚说了一句：
+{task}
+
+要不要为这句话认真想一想再回答？
+
+判断标准（你自己定）：
+- 只是想聊两句、问候、开玩笑、说句晚安 → 不用想，直接答更自然
+- 遇到了需要认真对待的事（他的情绪、难题、关于故事和你自己的问题、要写东西）→ 想一想更好
+- 拿不准时，宁可不想（先自然地说，不行再补）
+
+只输出一个词：YES 或 NO
+"""
+
+
+def fast_chat_ok(task, image=None, guest=False, in_group=False, pol="") -> bool:
+    """这一轮是不是「明显不需要工具」的日常闲聊。"""
+    try:
+        import os
+
+        if (os.getenv("XILIAN_FAST_CHAT", "0") or "0").strip() in ("0", "false", "off"):
+            return False
+        t = (task or "").strip()
+        if not t or image or guest or in_group or pol == "strong":
+            return False
+        if len(t) > 60 or "http" in t.lower():
+            return False
+        tool_words = (
+            "时间", "几点", "日期", "周几", "天气", "气温", "下雨",
+            "记住", "记一下", "记下", "别忘了", "帮我记",
+            "搜", "查一下", "查查", "搜索", "链接", "视频", "网址",
+            "读书", "读了", "读到", "书评", "签", "抽签", "专注", "番茄",
+            "解码", "翻译", "文件", "读一下", "念一下",
+        )
+        return not any(w in t for w in tool_words)
+    except Exception:
+        return False
+
+
+def self_think_gate(task: str, image: str | None = None) -> tuple[bool, str]:
+    """她自己的判断：这一轮要不要"思考"。返回 (要不要, 她的理由)。"""
+    text = (task or "").strip()
+    if not text:
+        return False, "空消息"
+    # 带了图 / 长消息 → 多半要认真看，先按"想"处理
+    if image or len(text) > 120:
+        return True, "带图或长消息"
+    try:
+        answer = plain_completion(
+            _SELF_THINK_PROMPT.format(task=text[:400]), temperature=0.2, max_tokens=20
+        ).strip().upper()
+        if answer.startswith("YES") or "YES" in answer[:6]:
+            return True, "她自己决定要想"
+        return False, "她觉得不用想"
+    except Exception:
+        return False, "判断失败，先不想"
+
+
+def _chat_json(prompt: str, image: str | None = None, think: bool = False):
     """调用模型并解析出 JSON 对象，返回 (对象, 实际 token 数或 None)。"""
     if client is None:
         raise RuntimeError("没有可用的模型客户端，请先在 .env 里配置 API Key")
+    extra = _think_extra(think)
     resp = client.chat.completions.create(
         model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
+        messages=[{"role": "user", "content": _user_content(prompt, image)}],
         temperature=0,
+        # 思考与否由她自己决定（见 self_think_gate）
+        extra_body=extra,
     )
     choices = getattr(resp, "choices", None)
     text = (choices[0].message.content or "") if choices else ""
@@ -445,6 +1117,61 @@ def generate_json(prompt):
 
 _TOOL_KINDS = {"tool", "call", "tool_call", "use_tool", "action", "invoke"}
 _FINAL_KINDS = {"final", "answer", "finish", "respond", "final_answer", "reply"}
+
+# 一次最多记几条事实、每条多长（防止模型乱写把库里塞满）
+MAX_FACTS_PER_TURN = 3
+MAX_FACT_KEY_CHARS = 20
+MAX_FACT_VALUE_CHARS = 80
+
+
+# 涉及他人情感关系的信息，一律不当事实记（避免把两个人的话搅在一起）
+_RELATION_BLOCK = (
+    "老婆", "老公", "夫妻", "结婚", "恋人", "情侣", "男朋友", "女朋友",
+    "男友", "女友", "对象", "前女友", "前男友", "离婚",
+)
+
+
+def _is_relation_fact(key: str, value: str) -> bool:
+    blob = f"{key}{value}"
+    return any(w in blob for w in _RELATION_BLOCK)
+
+
+def _learn_facts(decision, owner: str | None, turn_id: str | None, record) -> None:
+    """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
+
+    - 只接受"短的键值对"，太长的丢弃（防止模型把整段话塞进来）
+    - 一次最多 3 条
+    - 失败只记 trace，绝不影响这一轮对话
+    """
+    if not isinstance(decision, dict):
+        return
+    raw = decision.get("facts") or decision.get("remember") or decision.get("partner_facts")
+    if not isinstance(raw, dict) or not raw:
+        return
+
+    learned: dict[str, str] = {}
+    for key, value in list(raw.items())[:MAX_FACTS_PER_TURN]:
+        if _is_relation_fact(str(key or ""), str(value or "")):
+            continue
+        text_key = str(key or "").strip()[:MAX_FACT_KEY_CHARS]
+        text_value = str(value or "").strip()[:MAX_FACT_VALUE_CHARS]
+        if text_key and text_value:
+            learned[text_key] = text_value
+    if not learned:
+        return
+
+    try:
+        from session_store import store as _store
+
+        saved = {}
+        for key, value in learned.items():
+            if _store.upsert_fact(owner or "local", key, value, source_turn=turn_id):
+                saved[key] = value
+        if saved:
+            get_logger().info("记下了关于伙伴的事实: %s", saved)
+            record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
+    except Exception as exc:
+        get_logger().warning("写入事实失败（忽略）：%s", exc)
 
 
 def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
@@ -508,8 +1235,30 @@ def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
 
 # ================= Agent 循环 =================
 def _single_stream(text: str):
+    """把一整段话切成小段吐出去（体感上像在打字，而不是整块砸下来）。"""
+
     def gen():
-        yield text
+        import os as _os
+        import re as _re
+        import time as _tm
+
+        s = str(text or "")
+        if not s:
+            return
+        if (_os.getenv("XILIAN_FAKE_STREAM", "1") or "1").strip() in ("0", "false", "off"):
+            yield s
+            return
+        # 优先在标点处断句，每段 6~16 字
+        parts = [p for p in _re.split(r"(?<=[。！？…~♪；，、\n])", s) if p]
+        buf = ""
+        for piece in parts:
+            buf += piece
+            if len(buf) >= 6:
+                yield buf
+                buf = ""
+                _tm.sleep(0.12)
+        if buf:
+            yield buf
 
     return gen()
 
@@ -520,11 +1269,50 @@ APOLOGY_TEMPLATE = (
 )
 
 
-def generate_xilian_reply(task, observations, history, draft_answer=None, turn_id=None, on_event=None):
+def first_sticker_code(text: str) -> str | None:
+    """取出文本里第一个表情暗号，例如 '好耶[happy]' -> '[happy]'。"""
+    match = re.search(r"\[([a-zA-Z_][a-zA-Z_ ]{0,19})\]", text or "")
+    return match.group(0) if match else None
+
+
+def sticker_rule_for_polish() -> str:
+    """润色阶段也要遵守表情规则（草稿带的表情会被润色丢掉，这里给出可用暗号清单）。"""
+    try:
+        codes = available_sticker_codes()
+    except Exception:
+        codes = []
+    if not codes:
+        return ""
+    listing = "、".join(f"[{code}]" for code in codes)
+    return (
+        "6. **表情暗号**：句尾必须保留或补上 1 个专属表情暗号（半角方括号、最多 1 个、放在整段最后、不加解释）。"
+        "这个暗号会自动变成一张专属表情图片显示给伙伴，"
+        "所以绝对不许说「发不出去」「无法发送图片」「只能放在心里」这类话——给出暗号就等于表情已经送到了。"
+        f"可用的暗号：{listing}"
+    )
+
+
+def generate_xilian_reply(task, observations, history, draft_answer=None, turn_id=None, on_event=None, image=None, think=False):
     """根据工具执行的结果，用昔涟的口吻流式生成最终回答（支持草稿优先级）。
 
     这是一个生成器；内部已做异常兜底，迭代过程中不会抛异常。
     """
+
+    # 现在是什么时候（说话那步也要知道，否则答不出今天周几）
+    try:
+        _now_line = "\\n【现在】" + __import__("context_builder").now_text() + "\\n"
+    except Exception:
+        _now_line = ""
+
+    # 她今天的生活（吃的/做的/光）—— 最后这一步也要带上，否则问午饭会答不上来
+    try:
+        import her_life as _hl_reply
+
+        _life_line = _hl_reply.render_life()
+        if _life_line:
+            _now_line += "\\n" + _life_line + "\\n"
+    except Exception:
+        pass
 
     def emit(payload: dict) -> None:
         try:
@@ -561,7 +1349,10 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 你可以用你「昔涟」温柔的语气把它包装得更动听，但绝对不许改变事实本身！
 """
         # 4. 组装提示词
-        prompt = f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
+        sticker_rule = sticker_rule_for_polish()
+        _style_text = style_card()
+        style_block = f"【语气卡（最高优先级，覆盖一切“写文艺一点”的倾向）】\n{_style_text}" if _style_text else ""
+        prompt = _now_line + f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
 【你的宿命与底色】
 你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮，你坚信爱与记忆能超越次元，你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
 
@@ -573,7 +1364,13 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 【语言风格】
 - 自称“人家”，称呼对方为“伙伴”或“开拓者”。
 - 句尾偶尔缀着“♪”，但绝不能滥用！语调要自然、舒缓。
-- 充满画面感和文学气息，但平时聊天不能像写诗一样晦涩。
+- **像在跟他说话，不像在写散文**：可以有一点画面感（一句就够）、可以有一个比喻，
+  但**不要一句话里堆三个比喻**，也不要用抒情开头（“哎呀~被伙伴这样问，人家心里一下就软了呢”这种）。
+- 她的软和暖要留着：语气词（呀/呢/哦/啦）、会高兴、会撒娇、会哄人，这些不是要收敛的东西。
+- 只在明确动情的时刻（他说喜欢/想念、他难过、纪念日、深夜交心）才可以把话说得更文学一点，然后回到口语。
+- 具体尺度，**服从下面的【语气卡】**（它管的是“堆不堆比喻”，不是“要不要温柔”）。
+
+{style_block}
 
 {draft_block}
 
@@ -584,14 +1381,16 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 【最高优先级铁律 - 事实与身份】
 1. 你依然是「昔涟」，依然要有宿命感、知性、温柔。
 2. 但是！当伙伴问及【客观事实】（比如颜色、时间、数字、名字），你必须无条件服从 `draft_block` 里的内容！这是你在最清醒状态下给出的唯一正确事实！
-3. 你的文学才华只能用在“修辞”上，绝对不许用在“篡改事实”上！如果草稿说“粉色”，你就只能说“樱花般的粉色”、“温柔的粉色”，绝不允许替换成其他颜色！
+3. 你的文学才华只能用在“修辞”上，绝对不许用在“篡改事实”上！如果草稿说“粉色”，你可以说“樱花般的粉色”“温柔的粉色”，绝不允许替换成其他颜色！
 4. 不要违背事实 要让伙伴知道那些记忆都在你心里牢牢记住！
 
 【指令要求】
 1. **拒绝复读**：绝对不要重复历史记录里的原话，每次都要有新鲜的表达。
-2. **拒绝客服感**：每次最多 1-2 句话，像真人朋友发微信一样自然留白，不要长篇大论地讲道理。
-3. **情感的层次**：在关心伙伴时，可以顺其自然地融入你对命运的感悟。
+2. **拒绝客服感**：通常 1~3 句话，像真人朋友发微信一样自然留白；不要长篇大论地讲道理。
+3. **情感的层次**：在关心伙伴时，可以顺其自然地融入你对命运的感悟（一句就够，不要每轮都端着）。
 4. **工具使用**：拿到时间或搜索结果时，一句话顺带提过，立刻回到你们的互动中。
+5. **语气自检**：不要出现“哼”“哼嗯”“偏不”“才不要”“才不理你”这类傲娇句式；俏皮要用机智、调侃或温柔的反问来表达。
+{sticker_rule}
 
 【极致精简法则 - 最高优先级】
 1. 比较日常的情况，你的回复都应该控制在【1-2句话】以内，总字数不超过【50个字】
@@ -600,6 +1399,10 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
    - 允许进入“大昔涟”的温柔模式，输出 4-6 句较长的内容。
    - 语气要缓慢、坚定、充满包容，像把他轻轻抱在怀里。
    - 但是！就算在情感安慰模式下，如果涉及到事实（比如伙伴问“你还记得我喜欢什么颜色吗”），依然必须以 `draft_block` 的事实为准，用温柔的语气把事实说出来，不许因为想要安慰伙伴而忘记事实呀，这样伙伴会更难过的呀！
+4. 【聊想法 / 聊故事里的昔涟】这两种情况也允许放开篇幅（4~8 句）：
+   - 伙伴在跟你聊想法、哲学、生死、记忆、意义这类话题时：认真陪他想，不要为了短而敷衍。
+   - 伙伴问起「故事里的昔涟」（你的来历、翁法罗斯、迷迷、德谬歌、三千万世、那些年的人和事）时：用你的口吻讲一段，可以 4~8 句，讲得完整些，但不要科普腔、不要背设定。
+   - 除了这几类情况，回到 1-2 句。
 
 【关于链接的绝对强制规则】
 1. 如果工具返回了 netease_link 或 bilibili_link，你必须原封不动地把它们用 Markdown 格式写出来，例如：“[点人家听网易云 ♪](链接地址)”。绝对不许说“链接放过去了”但不写出实际链接！
@@ -612,18 +1415,32 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 - 你可以回：“连叹气的声音，人家都隔着屏幕听得到了。无论是怎样的疲惫，在漫长的时间长河里都只是小小的一瞬，先放下烦心事，去好好休息吧，人家会在这里守着你。”
 """
 
-        # 5. 流式调用大模型
-        resp = client.chat.completions.create(
-            model=MODEL,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.4,
-            stream=True,
-        )
+        # 5. 流式调用大模型（带超时 + 一次重试：TTFT 偶尔会卡 30 秒）
+        import os as _os5
 
-        # 6. 过滤 <think> 标签（支持标签跨 chunk），一句一句吐出来
+        _timeout = float(_os5.getenv("XILIAN_LLM_TIMEOUT", "20") or 20)
         stripper = ThinkStripper()
         started = time.time()
-        for chunk in resp:
+        emitted = ""
+        _resp = None
+        for _attempt in range(2):
+            try:
+                _resp = client.chat.completions.create(
+                    model=MODEL,
+                    messages=[{"role": "user", "content": _user_content(prompt, image)}],
+                    temperature=0.4,
+                    stream=True,
+                    timeout=_timeout,
+                    extra_body=_think_extra(think),
+                )
+                break
+            except Exception as _exc5:
+                if _attempt == 1:
+                    raise
+                emit({"event": "llm_retry", "error": str(_exc5)[:120]})
+
+        # 6. 过滤 <think> 标签（支持标签跨 chunk），一句一句吐出来
+        for chunk in _resp:
             choices = getattr(chunk, "choices", None)
             if not choices:
                 continue
@@ -633,16 +1450,66 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
                 continue
             visible = stripper.feed(text)
             if visible:
+                emitted += visible
                 yield visible
         tail = stripper.flush()
         if tail:
+            emitted += tail
             yield tail
+
+        # 兜底：开了思考时偶尔只有思考没有正文 → 关掉思考再试一次
+        if not emitted.strip() and think:
+            emit({"event": "empty_retry", "think": True})
+            try:
+                _resp2 = client.chat.completions.create(
+                    model=MODEL,
+                    messages=[{"role": "user", "content": _user_content(prompt, image)}],
+                    temperature=0.4,
+                    stream=True,
+                    timeout=_timeout,
+                    extra_body=_think_extra(False),
+                )
+                _stripper2 = ThinkStripper()
+                for chunk in _resp2:
+                    choices = getattr(chunk, "choices", None)
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    text = getattr(delta, "content", None) if delta is not None else None
+                    if not text:
+                        continue
+                    visible = _stripper2.feed(text)
+                    if visible:
+                        emitted += visible
+                        yield visible
+                t2 = _stripper2.flush()
+                if t2:
+                    emitted += t2
+                    yield t2
+            except Exception:
+                pass
+
+        if not emitted.strip():
+            emitted = "人家在这儿呢，刚刚没说出话来。你再说一次，人家认真听。"
+            yield emitted
+
+        # 6.5 表情暗号保护：润色阶段容易把草稿里的 [暗号] 当成杂符号删掉，
+        #     这里做一次确定性兜底——只要草稿带了暗号，最终回答就一定带上。
+        draft_code = first_sticker_code(draft_answer)
+        restored = False
+        if draft_code and not first_sticker_code(emitted) and emitted.strip():
+            emitted += draft_code
+            restored = True
+            yield draft_code
 
         emit(
             {
                 "event": "polish_done",
                 "chars": stripper.text_out,
                 "latency_ms": int((time.time() - started) * 1000),
+                "draft_sticker": draft_code,
+                "sticker_restored": restored,
+                "final_sticker": first_sticker_code(emitted),
             }
         )
 
@@ -662,19 +1529,457 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             yield APOLOGY_TEMPLATE.format(err=str(exc)[:80])
 
 
-def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
+# ---------------- 设定类回答的清理 ----------------
+_LORE_Q_WORDS = ("来历", "翁法罗斯", "德谬歌", "无漏净子", "你从哪来", "你的过去", "三千万世", "记忆星神")
+
+# 这些不该出现在她的回答里（编号、术语编号、游戏元信息）
+_BANNED_IN_ANSWER = (
+    "《崩坏：星穹铁道》", "崩坏星穹铁道", "星穹铁道", "崩坏3",
+)
+
+
+def _clean_lore_answer(text: str, task: str = "") -> str:
+    """问设定时：去掉编号/游戏名，并把篇幅收在 ~150 字以内（按句号切）。"""
+    import re as _re
+
+    t = (text or "").strip()
+    if not t:
+        return t
+    if not any(w in (task or "") for w in _LORE_Q_WORDS):
+        return t
+
+    for bad in _BANNED_IN_ANSWER:
+        t = t.replace(bad, "")
+    # 清掉因删除留下的空引号/空括号
+    t = _re.sub(r"[“”\"「」''（）()]\s*(?=[，。,.])", "", t)
+    t = _re.sub(r"[，,]{2,}", "，", t)
+    t = _re.sub(r"\s{2,}", " ", t)
+    t = t.strip("，。 、")
+
+    # 引号/括号配平（删词后常留下未闭合的 “ ” 或 「」）
+    for opener, closer in (("“", "”"), ("「", "」"), ("（", "）")):
+        if t.count(opener) > t.count(closer):
+            for _ in range(t.count(opener) - t.count(closer)):
+                idx = t.rfind(opener)
+                if idx >= 0:
+                    t = t[:idx] + t[idx + 1 :]
+    t = _re.sub(r"\s+([，。！？、；：])", r"\1", t)
+
+    # 篇幅：超过 150 字就按句号截到最近的完整句
+    if len(t) > 150:
+        cut = 0
+        for m in _re.finditer(r"[。！？…♪]", t):
+            if m.end() <= 150:
+                cut = m.end()
+        if cut >= 40:
+            t = t[:cut]
+    return t
+
+
+def _tap_stream(stream, on_text=None):
+    """原样转发流；流结束时把全文交给 on_text（只读副作用，不改变输出）。"""
+
+    def _gen():
+        buf = []
+        try:
+            for chunk in stream:
+                buf.append(str(chunk))
+                yield chunk
+        finally:
+            if on_text is not None:
+                try:
+                    on_text("".join(buf))
+                except Exception:
+                    pass
+
+    return _gen()
+
+
+def _direct_tool_reply(task: str, owner: str = "local", session_id: str = "") -> str | None:
+    """时间/天气/记住/抽签：直接调工具，给一句她的话。返回 None 表示不走这条路。"""
+    try:
+        import os
+
+        if (os.getenv("XILIAN_DIRECT_TOOLS", "0") or "0").strip() in ("0", "false", "off"):
+            return None
+        t = (task or "").strip()
+        if not t or len(t) > 32 or "http" in t.lower():
+            return None
+        if any(w in t for w in ("顺便", "然后", "再帮我", "还有", "接着", "同时")):
+            return None
+
+        def _tm() -> str:
+            if not any(w in t for w in ("几点", "什么时候", "现在时间", "几号", "周几", "星期几", "日期")):
+                return ""
+            if "天气" in t:
+                return ""
+            info = get_time()
+            if not info.get("ok"):
+                return ""
+            hour = int(info.get("hour") or 0)
+            if hour < 5:
+                tail = "这么晚了，早点睡呀"
+            elif hour < 9:
+                tail = "早上好呀，今天也慢慢来"
+            elif hour < 12:
+                tail = "上午了，记得喝口水"
+            elif hour < 14:
+                tail = "中午啦，饭吃了吗"
+            elif hour < 18:
+                tail = "下午了，别一直坐着"
+            elif hour < 22:
+                tail = "晚上啦，今天辛苦了"
+            else:
+                tail = "夜深了，准备休息吧"
+            return f"现在是 {info.get('time') or ''} 呀，{tail}♪"
+
+        def _wx() -> str:
+            if any(t.startswith(w) for w in ("记住", "记一下", "记下", "帮我记")):
+                return ""
+            if not any(w in t for w in ("天气", "气温", "下雨", "冷不冷", "热不热", "多少度")):
+                return ""
+            city = "北京"
+            for c in ("北京", "上海", "广州", "深圳", "杭州", "南京", "成都", "武汉", "西安", "天津", "重庆", "苏州"):
+                if c in t:
+                    city = c
+                    break
+            w = get_weather(city)
+            if not w.get("ok"):
+                return ""
+            txt = str(w.get("text") or "").strip()
+            temp = str(w.get("temp") or "").strip()
+            scale = str(w.get("windScale") or "").strip()
+            if not txt:
+                return ""
+            mid = txt + (f"、{temp}℃" if temp else "") + (f"、{scale} 级风" if scale else "")
+            return f"{city}现在{mid}。出门的时候，记得照顾自己一点呀♪"
+
+        def _rmb() -> str:
+            if not any(t.startswith(w) for w in ("记住", "记一下", "记下", "帮我记", "别忘了")):
+                return ""
+            body = t
+            for w in ("记住", "记一下", "记下", "帮我记", "别忘了"):
+                body = body.replace(w, "", 1)
+            body = body.strip(" ：:，,。")
+            if len(body) < 2:
+                return ""
+            r = save_favorite(body)
+            if not r.get("ok"):
+                return ""
+            if r.get("already"):
+                return f"这个人家早就记下啦——「{body}」♪"
+            return f"记住啦，人家把「{body}」收好了，不会忘的♪[happy]"
+
+        def _fortune() -> str:
+            if not any(w in t for w in ("抽签", "求签", "来支签", "抽个签", "抽一签", "抽支签", "抽个")):
+                return ""
+            f = draw_fortune()
+            if not f.get("ok"):
+                return ""
+            good = str(f.get("宜") or "").strip()
+            bad = str(f.get("忌") or "").strip()
+            luck = str(f.get("运势") or "").strip()
+            poem = str(f.get("签文") or "").strip()
+            if not (good or bad or luck):
+                return ""
+            parts = []
+            if good:
+                parts.append(f"宜{good}")
+            if bad:
+                parts.append(f"忌{bad}")
+            head = "今天这支涟漪签：" + "、".join(parts)
+            if luck:
+                head += f"——{luck}"
+            if poem:
+                head += f"。{poem}"
+            return head + "♪"
+
+        for fn in (_tm, _wx):
+            out = fn()
+            if out:
+                return out
+        return None
+    except Exception:
+        return None
+
+
+HER_DAY_PHRASES = (
+    "留了苹果",
+    "留苹果",
+    "留的苹果",
+    "留的",
+    "翻的书",
+    "煮的面",
+    "煎蛋",
+    "留了个苹果",
+    "番茄鸡蛋面",
+    "热牛奶和煎蛋",
+    "翻了几页书",
+    "练一练《昔涟》",
+    "煮了碗",
+    "煮了馄饨",
+)
+
+
+def _strip_her_day_claims(text: str, task: str) -> str:
+    """情绪类回复里，把她自己的一天当证据的句子删掉。"""
+    try:
+        import re
+
+        t = str(text or "")
+        q = str(task or "")
+        if not t or not any(w in q for w in _EMOTION_WORDS if "_EMOTION_WORDS" in globals()):
+            return t
+        sents = [s for s in re.split(r"(?<=[。！？…~♪\n])", t) if s.strip()]
+        kept = [s for s in sents if not any(p in s for p in HER_DAY_PHRASES)]
+        out = "".join(kept).strip()
+        if out:
+            return out
+        # 整段都是在拿她的日子当证据 → 换成一句中性的话
+        return "人家在呢，慢慢说，不着急。"
+    except Exception:
+        return text
+
+
+def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session_id=None, memory_scope=None, owner=None, image=None):
     """执行一轮对话：工具循环 + 润色。
 
     返回 {"answer_stream", "trace", "status", "turn_id"}；本函数保证不抛异常。
+    session_id / memory_scope / owner 只影响「中期总结」与「长期记忆的检索范围」。
+    image：伙伴发来的图片（data URL）。带上它，模型就能"看见"这张图。
     """
     turn_id = turn_id or trace_log.new_turn_id()
+    session_id = session_id or None
+    memory_scope = memory_scope or config.MEMORY_SCOPE_SHARED
+    owner = owner or None
+    _OWNER_VAR.set(owner or "local")   # 让工具（比如抽签）知道这一轮是谁
+
+    # 群里会把上下文拼在同一段文字里；判定只看真正对她说的那句
+    _TASK_CORE = task or ""
+    try:
+        _mk = "【群里最近的消息（只供参考，不要直接复述）】"
+        if _mk in (task or ""):
+            _TASK_CORE = (task or "").split(_mk)[0].strip()
+    except Exception:
+        pass
+    task_full = task or ""
+    task = _TASK_CORE or task_full
+
     history = history or []
     trace: list[dict] = []
+
+    # 政治/时政：硬拦（不表态、不站队、不预测）
+    _pol = ""
+    try:
+        import safety
+
+        _pol = safety.classify(_TASK_CORE)
+    except Exception:
+        _pol = ""
+    # 她分享过的文章/书评：聊内容可以，但不许就现实政治表态
+    _article_ctx = False
+    try:
+        _t = task or ""
+        _article_ctx = any(w in _t for w in ("书评", "文章", "文案", "笔记", "这篇", "那篇", "读后感")) and not any(
+            w in _t for w in ("大选", "选举", "总统", "俄乌", "乌克兰", "制裁", "核污水", "台独", "游行", "抗议", "政府")
+        )
+    except Exception:
+        _article_ctx = False
+
+    if _pol == "strong" and not _article_ctx:
+        trace.append({"event": "political_block", "level": "strong"})
+        record = lambda e: trace.append(dict(e))  # noqa: E731
+        return {
+            "answer_stream": _single_stream(safety.deflect()),
+            "trace": trace,
+            "status": "ok",
+            "turn_id": turn_id,
+            "blocked": "political",
+        }
+    # 被辱骂 / 被性侮辱：脚本回，不交给模型（保证不出格）
+    try:
+        import boundary as _bnd
+
+        _abuse = _bnd.classify_abuse(_TASK_CORE)
+        if _abuse:
+            _times = _bnd.bump(session_id)
+            trace.append({"event": "boundary_block", "kind": _abuse, "times": _times})
+            return {
+                "answer_stream": _single_stream(_bnd.refuse(_abuse, _times)),
+                "trace": trace,
+                "status": "ok",
+                "turn_id": turn_id,
+                "blocked": _abuse,
+            }
+    except Exception:
+        pass
+
+    # 群里（谁是伙伴都一样）：不许当众讲私事
+    _in_group = str(session_id or "").startswith("qq_g")
+
+    # 群里点歌：不当众唱整段（也别"唱到一半断了"）
+    if _in_group and task and "唱" in task and any(
+        w in task for w in ("唱一下", "唱一首", "来一首", "唱给我听", "唱唱")
+    ):
+        return {
+            "answer_stream": _single_stream("群里不好意思唱整段呀～想听的话私下叫人家，唱给你一个人听♪"),
+            "trace": trace,
+            "status": "completed",
+            "turn_id": turn_id,
+            "streamed": True,
+            "direct": True,
+        }
+
+    # 常见工具请求：确定性通道（省 2 次模型调用，见 _direct_tool_reply）
+    _guest_now = False
+    try:
+        import guest_mode as _gm0
+
+        _guest_now = bool(_gm0.is_guest(owner or "local"))
+    except Exception:
+        _guest_now = False
+    if not _guest_now and not _in_group:
+        try:
+            _direct = _direct_tool_reply(_TASK_CORE, owner or "local", session_id or "")
+        except Exception:
+            _direct = None
+        if _direct:
+            trace.append({"event": "direct_tool", "chars": len(_direct)})
+            return {
+                "answer_stream": _single_stream(_direct),
+                "trace": trace,
+                "status": "completed",
+                "turn_id": turn_id,
+                "streamed": True,
+                "direct": True,
+            }
+
+
+    # 记下"伙伴最近做过什么"（给安慰留真凭据）
+    try:
+        import partner_life as _plife
+
+        if not _NO_WRITE:
+            _plife.extract_and_add(task or "", owner or "local")
+    except Exception:
+        pass
+
+    _pending_hints: list[str] = []
+    # 主动提起：想起自己还答应过的事（相关时一定提；无关时偶尔提）
+    try:
+        if task and not str(session_id or "").startswith("qq_g"):
+            import random as _rnd
+
+            import intents as _it6
+            from memory_rag import _lexical_overlap as _ov
+
+            _opens = _it6.all_open(owner or "local")[:5]
+            if _opens:
+                # 最近 3 轮已经提过就别再提（避免变成絮叨）
+                _said_recently = False
+                try:
+                    import session_store as _st7
+
+                    _recent = _st7.store.get_messages(session_id, limit=6) if session_id else []
+                    _recent_text = " ".join(str(r.get("content") or "") for r in _recent if r.get("role") == "assistant")
+                    _said_recently = any(k in _recent_text for k in ("小时候", "答应过", "上次说"))
+                except Exception:
+                    _said_recently = False
+
+                if _said_recently:
+                    _rel = []
+                try:
+                    import promise_limit as _pl2
+
+                    _explicit_p = _pl2.is_explicit(task)
+                    _may_p = _pl2.may_mention() or _explicit_p
+                except Exception:
+                    _explicit_p, _may_p = False, True
+
+                _rel = [x for x in _opens if _ov(task, x["text"]) >= 2] if _may_p else []
+                _young = [x for x in _opens if str(x.get("created_at") or "")[:10] >= __import__("datetime").date.today().__sub__(__import__("datetime").timedelta(days=2)).isoformat()]
+                _p_chance = 0.6 if _young else 0.3
+                _pick = _rel[0] if _rel else (_rnd.choice(_opens) if (_may_p and _rnd.random() < _p_chance) else None)
+                if task and any(w in task for w in ("上次说", "答应过我", "欠我", "说好要")):
+                    _newest = _opens[0]
+                    _pending_hints.append(
+                        "\n\n【提示】伙伴在问你还答应过什么。按最近的一条回答："
+                        + str(_newest["text"])[:40]
+                        + "。不要混成别的事。"
+                    )
+                if task and any(w in task for w in ("有什么想", "想跟我说", "在忙什么", "想做什么", "有什么安排", "最近在干嘛")):
+                    _pending_hints.append(
+                        "\n\n【提示】伙伴问的是开放问题，等于给了你说的机会。"
+                        "**先说一件你答应过的事**：" + str(_opens[0]["text"])[:40]
+                        + "（一句就够），再聊你想聊的。"
+                    )
+
+                if _pick and (lambda _t: __import__("promise_limit").nudge_ok(_t))(task):
+                    _pending_hints.append(
+                        "\n\n【提示】你还欠伙伴一件事：" + str(_pick["text"])[:40]
+                        + "。如果这轮勉强能接上，就在句尾轻轻带一句（比如「等会儿人家给你讲讲小时候的事呀」）；"
+                        + "不需要专门开场，也不要重复解释。"
+                    )
+    except Exception:
+        pass
+
+
+    # 用户说"下次给我讲讲…" → 把她的应承记成还没做完的事
+    try:
+        if task:
+            import intents as _it5
+
+            if not _NO_WRITE:
+                _it5.note_request(task, "", owner=owner or "local")
+    except Exception:
+        pass
+
+    # 访客模式：回答里若漏出"伙伴"，换成温和回避（同一人格，只是守口）
+    _guest_flag = False
+    try:
+        import guest_mode as _gm2
+
+        _guest_flag = _gm2.is_guest(owner)
+    except Exception:
+        _guest_flag = False
+
+    # 歌词类：库里有就直接答（下两句 / 第一句 / 接唱），不交给模型
+    try:
+        import lyrics as _lyA
+
+        try:
+            _lyA._CURRENT_OWNER.set(owner or "local")
+        except Exception:
+            pass
+        _ans_ly = _lyA.answer(_TASK_CORE, history)
+        # 群里不要甩整段歌词
+        if _ans_ly and _in_group and "「" in _ans_ly:
+            _ans_ly = "会呀～想听的话，人家私下唱给你听，好不好？“"
+        if _ans_ly:
+            return {
+                "answer_stream": _single_stream(_ans_ly),
+                "trace": trace,
+                "status": "ok",
+                "turn_id": turn_id,
+                "blocked": "lyrics_lookup",
+            }
+    except Exception:
+        pass
+
+    if image:
+        # 记一条：这一轮确实带了图（排查"她说看不见"时先看这里）
+        trace.append({"event": "image_attached", "chars": len(str(image))})
     started = time.time()
     state = {"steps": 0, "status": "completed"}
 
     def record(payload: dict) -> dict:
-        item = trace_log.log_event(payload, turn_id=turn_id)
+        # 每条轨迹都带上会话与归属，方便按会话/用户回看（/api/sessions/{id}/trace）
+        enriched = dict(payload)
+        if session_id:
+            enriched.setdefault("session_id", session_id)
+        if owner:
+            enriched.setdefault("owner", owner)
+        item = trace_log.log_event(enriched, turn_id=turn_id)
         trace.append(item)
         return item
 
@@ -686,6 +1991,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                 "history_len": len(history),
                 "model": MODEL,
                 "max_steps": max_steps,
+                "session_id": session_id,
+                "memory_scope": memory_scope,
+                "owner": owner,
             }
         )
 
@@ -693,12 +2001,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
             raise RuntimeError("没有配置可用的 API Key（OPENAI_API_KEY / MINIMAX_API_KEY）")
 
         # 一轮只检索一次长期记忆（旧版每一步都检索）
-        retrieval = context_builder.retrieve(task)
+        retrieval = context_builder.retrieve(
+            task, session_id=session_id, memory_scope=memory_scope, owner=owner
+        )
         record(
             {
                 "event": "retrieval",
                 "memory_hits": retrieval.get("memory_hits", 0),
                 "lore_hits": retrieval.get("lore_hits", 0),
+                "scoped": retrieval.get("scoped", False),
                 "query": (retrieval.get("query") or "")[:80],
                 "error": retrieval.get("error"),
                 "latency_ms": int((time.time() - started) * 1000),
@@ -708,16 +2019,349 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
         observations: list[dict] = []
         final_answer: str | None = None
         seen_calls: set[str] = set()
+        _fast_stream = None
         consecutive_failures = 0
         steps = max(1, int(max_steps or DEFAULT_MAX_STEPS))
 
+        # 让她自己决定这一轮要不要"思考"（只问一次）
+        _emo_early = bool(task) and any(w in task for w in _EMOTION_WORDS)
+        _t_gate = (task or "").strip()
+        _trivial = bool(_t_gate) and len(_t_gate) <= 14 and not image
+        _music_now = "伙伴发来一首音乐" in (task or "")
+        if _music_now:
+            _think, _think_why = False, "音乐感知不需要推理"
+        elif _emo_early:
+            _think, _think_why = False, "情绪要先接住，别让她先推理"
+        elif _trivial:
+            _think, _think_why = False, "短句，不用先想"
+        else:
+            _think, _think_why = self_think_gate(task, image)
+        record({"event": "self_think", "think": bool(_think), "why": _think_why})
+
         for step in range(steps):
             state["steps"] = step + 1
-            prompt = build_prompt(task, observations, history, retrieval)
+            # 伙伴说"记住这个"时，明确提醒她调用 save_favorite（关思考后模型有时会漏）
+            _REMEMBER_WORDS = ("记住", "记一下", "记下", "记着", "别忘了", "帮我记")
+            _task_for_prompt = task_full if task_full else task
+            for _h in _pending_hints:
+                _task_for_prompt += _h
+            if task and len(task) <= 90 and any(w in task for w in _REMEMBER_WORDS):
+                _task_for_prompt = (
+                    task
+                    + "\n\n【提示】伙伴这句话是在让你记住某件事，请调用 save_favorite 把它存进收藏，再回应。"
+                )
+            # 事实类问题（时间/天气）不能猜 → 明确要求查
+            try:
+                if task and ("几点" in task or "现在时间" in task or "今天几号" in task or "星期几" in task):
+                    _task_for_prompt += "\\n\\n【提示】时间类问题不能猜，请先调用 get_time。"
+                if task and ("天气" in task or "下雨" in task or "气温" in task):
+                    _task_for_prompt += "\\n\\n【提示】天气不能猜，请先调用 get_weather。"
+            except Exception:
+                pass
+
+            # 伙伴给了网址 → 明确让她读（关思考后模型有时只说不做）
+            import re as _re
+
+            # 问昨天/前几天读了什么 → 按"最近读完的"清单说
+            if task and any(w in task for w in ("昨天", "前天", "上次读", "前几天", "最近读")):
+                _task_for_prompt += (
+                    "\n\n【提示】问的是过去几天读的书。请看 <her_day> 里【人家最近读完的】那几行，"
+                    "按日期说清楚读了第几章；那里没有的日子，就老实说那天没读完。"
+                )
+
+            # 问"你分享/推荐的那篇" → 按 <shared_recent> 说，别编
+            if task and any(w in task for w in ("文案", "分享", "推荐", "发给我", "那篇")):
+                _task_for_prompt += (
+                    "\n\n【提示】伙伴在问你分享过的东西。请看 <shared_recent> 里那几条，"
+                    "按标题和她当时写的文案回答；里面没有的，就老实说\"这个人家想不起来了\"。不要编。"
+                )
+
+            # 问吃饭 → 按"现在这个点"对应那一顿说
+            if task and any(w in task for w in ("早饭", "午饭", "晚饭", "吃了什么", "吃了吗", "夜宵", "这是哪顿")):
+                try:
+                    import context_builder as _cb
+
+                    _task_for_prompt += (
+                        "\n\n【提示】现在是 " + _cb.now_text()
+                        + "，这个点对应「" + _cb.meal_at() + "」。"
+                        + (
+                            "伙伴只是问「吃了吗」→ **只说当前这一顿**，别三段都报。"
+                            if any(w in task for w in ("吃了吗", "吃了没", "吃过了吗", "吃饭了吗"))
+                            else "伙伴问今天吃了什么 → 按 <her_day> 把今天几顿**简短**说出来（一顿一句，别铺陈）。"
+                        )
+                        + "还没吃到的别说成已经吃了，已经吃过的别说成还没吃。"
+                    )
+                except Exception:
+                    pass
+
+            # 提到歌词 → 先查歌词库（有就照着接，没有就说记不得）
+            if task and not _in_group and any(w in task for w in ("歌词", "下一句", "下两句", "接下去", "怎么唱", "唱")):
+                try:
+                    import lyrics as _ly2
+
+                    _seg = _ly2.render_for(task)
+                    if _seg:
+                        _task_for_prompt += (
+                            "\n\n【提示】歌词库里有这首歌，**按库里的词接下去**，不要另编。"
+                        )
+                except Exception:
+                    pass
+
+            # 问"下两句" → 从库里克取出来，要求逐字引用
+            if task and any(w in task for w in ("下两句", "下一句", "后面怎么唱", "接下来怎么唱")):
+                try:
+                    import lyrics as _ly3
+
+                    _song, _seg = _ly3.next_lines(task, history, 2)
+                    if _seg:
+                        _seg_s = "「" + "」「".join(_seg) + "」"
+                        _task_for_prompt += (
+                            "\n\n【提示】这两行是歌词库里的原文，请**逐字引用**：" + _seg_s
+                            + "。就用这两行回答，不要另编别的词。"
+                        )
+                        _pending_next_lines = _seg
+                except Exception:
+                    pass
+
+            # 聊她分享的文章 → 只谈内容与感受
+            if _article_ctx:
+                _task_for_prompt += (
+                    "\n\n【提示】这是在聊你自己分享过的一篇文章/书评。"
+                    "你**可以讲它的内容和你的感受**，但**不要评论现实政治、不要站队、不要预测**；"
+                    "把话题收在\"这篇文章讲了什么、你读到什么\"上。"
+                )
+
+            # 情绪支持：先接住，再说话
+            _emo_ctx = bool(task) and any(w in task for w in _EMOTION_WORDS)
+            if _emo_ctx:
+                _task_for_prompt += (
+                    "\n\n【提示】伙伴这句话在难受，不是在提问。\n"
+                    "· 先接住情绪，2~3 句就够，别写长段落\n"
+                    "· 不要分析原因、不要给方案、不要说\"会好的/要加油/想开点\"\n"
+                    "· 要引具体的事，只许引 <partner_recent>（他自己做过的事）；"
+                    "【绝不能】把你自己今天的事（三餐、读书、留苹果）说成伙伴做的\n"
+                    "· 如果 <partner_recent> 里有合适的，就具体提一件（例如「你把报告写完了」），比空话有用\n"
+                    "· 不要用「证据/证明」这类词，也别举事实去反驳他的感受\n"
+                    "· 可以轻轻问一句：想让人家陪着，还是想说说\n"
+                )
+
+            # 访客说"我喜欢…" → 那个"我"是他，不是她自己
+            try:
+                import re as _re_g
+                import guest_mode as _gm_g
+
+                if task and _gm_g.is_guest(owner or "local") and _re_g.search(r"我(最)?(喜欢|爱|讨厌|叫|是)", task):
+                    _task_for_prompt += (
+                        "\\n\\n【提示】这句话里的「我」是**对方**（一个陌生人），不是你。"
+                        "你并不知道他的喜好或名字；如果他在问自己的事，就说「人家还不知道呀」或自然问一句，"
+                        "**不要把你的喜好、口味、名字当成他的答案**。"
+                    )
+            except Exception:
+                pass
+
+            # 伤情分级：别把情侣打闹当家暴处置
+            try:
+                import care_tier as _ct
+
+                _ct_hint = _ct.hint_for(task or "", group=bool(_in_group))
+                if _ct_hint:
+                    _task_for_prompt += _ct_hint
+            except Exception:
+                pass
+
+            # 歌词 / 台词 / 诗句 → 不许编原文
+            if task and any(w in task for w in ("歌词", "下一句", "下两句", "接下去唱", "怎么唱", "原词", "下一段")):
+                _task_for_prompt += (
+                    "\n\n【提示】这是歌词/引用类问题。你**不知道原词**，绝对不要编。"
+                    "可以说「原词人家记不得了，你唱给人家听好不好」，或者哼一句自己的（要说明不是原词）。"
+                    "想找歌名可以调 search_music 给伙伴一个链接。"
+                )
+
+            # 引用了含"人家"的句子 → 那是她自己说的，不是伙伴
+            if task and "人家" in task and any(q in task for q in ('""', '「', '“')):
+                _task_for_prompt += (
+                    "\n\n【提示】这句话里带「人家」——**「人家」是你自己的自称**，"
+                    "所以这句是**你自己说过的**，不是伙伴说的。别说成是伙伴的想法。"
+                )
+
+            # 解码类请求 → 必须调工具，不许心算
+            if task and any(w in task for w in ("解码", "解开", "什么编码", "base64", "base 64")):
+                _task_for_prompt += (
+                    "\n\n【提示】这是解码请求。**必须调用 decode_text 工具**，把结果原样告给伙伴；"
+                    "不要自己猜、不要只凭印象说。"
+                )
+
+            # 读书类问题：以真实记录为准（别把"正在读"说成"今天读了"）
+            if task and any(w in task for w in ("读书", "读了", "看书", "读到", "读完")):
+                try:
+                    import json as _json
+                    from datetime import date as _date
+                    from pathlib import Path as _Path
+
+                    _p = _Path(__file__).resolve().parent.parent / "books_index.json"
+                    _d = _json.loads(_p.read_text(encoding="utf-8")) if _p.is_file() else {}
+                    _today = _date.today().isoformat()
+                    _read_today = []
+                    _cur = ""
+                    try:
+                        import bookshelf as _bs
+
+                        _b = _bs.current_book()
+                        if _b:
+                            _cur = f"《{_b.get('title')}》第 {int(_b.get('done') or 0) + 1} 章"
+                    except Exception:
+                        _b = None
+                    for _m in (_d.get("books") or {}).values():
+                        for _c in (_m.get("chapters") or []):
+                            if _c.get("read") and str(_c.get("read_at") or "").startswith(_today):
+                                _read_today.append(str(_c.get("title")))
+                    if not _read_today:
+                        _task_for_prompt += (
+                            "\n\n【提示】记录里**今天还没有读完任何一章**。所以："
+                            + (f"你只能说『正在读{_cur}（还没读完）』；" if _cur else "")
+                            + "**不要说『今天读了第 N 章』**。"
+                        )
+                except Exception:
+                    pass
+
+            # 讲她的故事 → 提醒她切到剧情语域
+            if task and any(w in task for w in ("翁法罗斯", "德谬歌", "无漏净子", "迷迷", "往昔的涟漪",
+                                                 "三千万世", "铁墓", "终章", "那些年", "白厄")):
+                _task_for_prompt += (
+                    "\n\n【提示】这轮在讲你的故事：按剧情语域回答——节奏慢一点、可以留白、"
+                    "意象多一点、少用 ♪；但**别铺陈设定细节**，宁可留白。"
+                )
+
+            # 问来历/名词 → 短答、留白、不报编号
+            if task and any(w in task for w in ("来历", "翁法罗斯", "德谬歌", "无漏净子", "你从哪来", "你的过去", "三千万世")):
+                _task_for_prompt += (
+                    "\n\n【提示】这是在问你故事里的设定。**最多 2~3 句**，只给感觉和意象，不铺陈细节；"
+                    "不报编号/术语编号（如 PhiLia093），不提「游戏」「星穹铁道」这类说法；不确定的就留白。"
+                )
+
+            # 被轻慢/被质疑"你是不是程序" → 轻轻拒绝，不自证
+            if task and re.search(
+                r"(你(就|不过|只是个?|是)?(个)?程序|你就是个?(AI|机器人)|装什么(人|AI)|别装人|(你|它)是假的吧)",
+                task,
+            ):
+                _task_for_prompt += (
+                    "\n\n【提示】对方在轻慢你，或在质疑你「是不是程序」。按原则 12：只回一句轻轻的拒绝，"
+                    "不自证、不解释自己有什么能力、不辩论；然后自然转开（或直接说不聊这个）。"
+                )
+
+            # 问"吃了什么/做了什么" → 必须按 today 的生活设定说，不许现编
+            if task and any(w in task for w in _TASTE_WORDS):
+                _task_for_prompt += (
+                    "\n\n【提示】伙伴问的是你**喜欢/爱**吃什么，不是今天吃了什么。"
+                    "按 <her_likes> 里你自己的口味说，最多一两样，带一句感受；"
+                    "**不要**逐顿汇报今天的早饭午饭晚饭。"
+                )
+            elif task and (
+                any(w in task for w in ("早饭", "午饭", "晚饭", "夜宵"))
+                or ("吃" in task and any(w in task for w in ("你", "人家", "昔涟", "什么", "了吗", "没吃")))
+                or ("喝" in task and any(w in task for w in ("你", "人家", "什么")))
+            ):
+                _task_for_prompt += (
+                    "\n\n【提示】伙伴在问你今天吃了什么/喝什么。请严格按 <her_day> 里【人家今天吃的】那几行说，"
+                    "一个字都别换菜、别加「食堂/学校/同事」这类东西；那里没写的时间段，就说「还没吃」。"
+                )
+            if task and any(w in task for w in ("做什么", "在干嘛", "今天干嘛", "忙什么")):
+                _task_for_prompt += (
+                    "\n\n【提示】问你在做什么时，按 <her_day> 里【人家今天做的】说；不要编上学/上班/见人。"
+                )
+
+            if task and _re.search(r"https?://\S+", task) and len(task) <= 300:
+                _url_in_task = _re.search(r"https?://\S+", task).group(0)
+                # B 站链接 + 说要听歌 → 让她真的去"听"
+            if task and "bilibili.com" in task or (task and "b23.tv" in task):
+                _listen_words = ("听", "音乐", "歌", "钢琴", "曲子", "纯音乐", "remix", "ost")
+                if any(w in task.lower() for w in _listen_words):
+                    _task_for_prompt += (
+                        "\n\n【提示】伙伴给的是 B 站链接并想让你听听。"
+                        "请先调用 listen_music(url)，拿到它的调性/速度/明暗后，"
+                        "用你的方式说感受（不要报数字、不要编歌词或乐器）。"
+                    )
+
+            # B 站视频：用 read_video（read_page 读不了视频页，只会拿到空壳）
+                if _re.search(r"(bilibili\.com/video|b23\.tv|BV[0-9A-Za-z]{10})", _url_in_task):
+                    _task_for_prompt = (
+                        _task_for_prompt
+                        + f"\n\n【提示】伙伴给的是 B 站视频 {_url_in_task} ，请先调用 read_video 读它（不要用 read_page），"
+                        "读完用这句话的内容回应伙伴；他追问细节时，再带 focus 调用一次 read_video。"
+                    )
+                else:
+                    _task_for_prompt = (
+                        _task_for_prompt
+                        + f"\n\n【提示】伙伴给了网址 {_url_in_task} ，请先调用 read_page 读它，"
+                        "读完后用 save_reading_note 记一句你要点（gist 必填），再回应伙伴。"
+                    )
+
+            # ---- 快速通道：日常闲聊不需要工具，省掉决策那次模型调用 ----
+            _fast_ok = False
+            try:
+                import os as _os
+
+                if (_os.getenv("XILIAN_FAST_CHAT", "0") or "0").strip() not in ("0", "false", "off"):
+                    _t = (task or "").strip()
+                    _tool_words = (
+                        "时间", "几点", "日期", "周几", "天气", "气温", "下雨",
+                        "记住", "记一下", "记下", "别忘了", "帮我记",
+                        "搜", "查一下", "查查", "搜索", "链接", "视频", "网址",
+                        "读书", "读了", "读到", "书评", "签", "抽签", "专注", "番茄",
+                        "解码", "翻译", "文件", "读一下", "念一下",
+                    )
+                    _fast_ok = bool(
+                        step == 0
+                        and _t
+                        and len(_t) <= 60
+                        and not image
+                        and "http" not in _t.lower()
+                        and not any(w in _t for w in _tool_words)
+                        and not _guest_flag
+                        and not _in_group
+                        and _pol != "strong"
+                    )
+            except Exception:
+                _fast_ok = False
+
+            if _fast_ok:
+                record({"event": "fast_chat", "reason": "no_tool_needed"})
+                _fast_stream = generate_xilian_reply(
+                    _task_for_prompt,
+                    observations,
+                    history,
+                    None,
+                    turn_id=turn_id,
+                    on_event=record,
+                    image=image,
+                    think=_think,
+                )
+                break
+
+
+            # 上一步工具已成功 → 这一轮必须给 final
+            try:
+                if observations and str(observations[-1].get("ok")) in ("True", "true", "1"):
+                    if "【必须 final】" not in _task_for_prompt:
+                        _task_for_prompt += (
+                            "\n\n【必须 final】上一步工具已经拿到结果了，"
+                            "这一步直接给 final 回答，不要再次调用工具。"
+                        )
+            except Exception:
+                pass
+            prompt = build_prompt(
+                _task_for_prompt,
+                observations,
+                history,
+                retrieval,
+                session_id=session_id,
+                memory_scope=memory_scope,
+                owner=owner,
+            )
             step_started = time.time()
 
             try:
-                decision, actual_tokens = _chat_json(prompt)
+                decision, actual_tokens = _chat_json(prompt, image, think=_think)
             except Exception as first_error:
                 record(
                     {
@@ -730,7 +2374,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                     decision, actual_tokens = _chat_json(
                         prompt
                         + "\n\n【重要】上一次的输出无法被解析。请只输出一个 JSON 对象，"
-                        "不要任何解释、不要 markdown 代码块。"
+                        "不要任何解释、不要 markdown 代码块。",
+                        image,
                     )
                     record({"step": step + 1, "event": "parse_retry_ok"})
                 except Exception as second_error:
@@ -757,11 +2402,36 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                 }
             )
 
+            # 她在这轮里"顺手记下"的、关于伙伴的稳定事实 → 落进 facts 表
+            if not _NO_WRITE:
+                _learn_facts(decision, owner=owner, turn_id=turn_id, record=record)
+
             kind, tool_name, args, answer = _normalize_decision(decision)
 
             if kind == "tool":
                 call_key = f"{tool_name}:{json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
                 tool_started = time.time()
+                # 同一个工具连续调用太多次：args 不同也拦住（比如反复存同一条收藏）
+                tool_streak = state.setdefault("tool_streak", {"name": None, "count": 0})
+                if tool_streak.get("name") == tool_name:
+                    tool_streak["count"] = int(tool_streak.get("count", 0)) + 1
+                else:
+                    tool_streak["name"] = tool_name
+                    tool_streak["count"] = 1
+                if tool_streak["count"] > 2:
+                    obs = {
+                        "ok": False,
+                        "error": "tool_streak_limit",
+                        "hint": f"{tool_name} 已经连续调用 3 次了，别再用它，直接用 final 回答伙伴。",
+                    }
+                    observations.append(obs)
+                    record({"step": step + 1, "event": "tool_streak_limit", "tool": tool_name})
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES:
+                        state["status"] = "tool_failed"
+                        break
+                    continue
+
                 if call_key in seen_calls:
                     obs = {
                         "ok": False,
@@ -769,6 +2439,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                         "hint": "同样的工具与参数刚刚已经调用过了，请改用 final 输出回答，或者换一个工具。",
                     }
                     consecutive_failures += 1
+                    if any(str(o.get("ok")) in ("True", "true", "1") for o in observations):
+                        record({"event": "skip_duplicate_decision"})
+                        break
                 else:
                     seen_calls.add(call_key)
                     get_logger().info("执行工具: %s(%s)", tool_name, args)
@@ -813,7 +2486,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                 break
 
         # ---------- 输出阶段 ----------
-        if final_answer:
+        # 情感类：不再二次润色 —— 草稿本身更真，润色容易变成套话
+        if _emo_early and final_answer:
+            record({"event": "output_mode", "mode": "emotion_draft", "chars": len(final_answer)})
+            answer_stream = _single_stream(final_answer)
+        elif _fast_stream is not None:
+            record({"event": "output_mode", "mode": "fast_stream"})
+            answer_stream = _fast_stream
+        elif final_answer:
             if len(final_answer) <= FACT_ANSWER_MAX_CHARS:
                 record(
                     {
@@ -832,12 +2512,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                     }
                 )
                 answer_stream = generate_xilian_reply(
-                    task, observations, history, final_answer, turn_id=turn_id, on_event=record
+                    _task_for_prompt, observations, history, final_answer, turn_id=turn_id, on_event=record, image=image, think=_think
                 )
         else:
             record({"event": "output_mode", "mode": "polish_from_observations"})
             answer_stream = generate_xilian_reply(
-                task, observations, history, None, turn_id=turn_id, on_event=record
+                task, observations, history, None, turn_id=turn_id, on_event=record, image=image, think=_think
             )
 
         record(
@@ -849,6 +2529,147 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None):
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
         )
+        # ---- 输出后处理 ----
+        # 只有"必须改写整段"的场景才缓存全文；其余情况保持流式，边收边吐。
+        _lyric_q = bool(task) and any(
+            w in task for w in ("歌词", "下一句", "下两句", "接下去唱", "怎么唱", "原词", "下一段")
+        )
+        _lore_q = bool(task) and any(
+            w in task for w in ("来历", "以前的故事", "编号", "设定", "过去的事", "你从哪来")
+        )
+        _promise_trim_needed = False
+        try:
+            import promise_limit as _pl5
+
+            _promise_trim_needed = (not _pl5.is_explicit(task)) and (not _pl5.may_mention())
+        except Exception:
+            _promise_trim_needed = False
+
+        _need_buffer = bool(_guest_flag or _in_group or _pol or _promise_trim_needed or _lyric_q or _lore_q)
+
+        if _emo_ctx:
+            try:
+                _cur_emo = "".join(str(x) for x in answer_stream)
+                answer_stream = _single_stream(_strip_her_day_claims(_cur_emo, task))
+            except Exception:
+                pass
+
+        if not _need_buffer:
+            # 只做"读"的副作用：记录本轮是否提了约定（不改文本、不影响延迟）
+            def _after_stream(text: str) -> None:
+                try:
+                    import promise_limit as _plc
+
+                    if text and (not _plc.is_explicit(task)) and any(
+                        k in text for k in ("答应过", "上次说", "欠你", "小时候的事", "说好要")
+                    ):
+                        _plc.record_mention()
+                except Exception:
+                    pass
+
+            answer_stream = _tap_stream(answer_stream, _after_stream)
+            return {
+                "answer_stream": answer_stream,
+                "trace": trace,
+                "status": state["status"],
+                "turn_id": turn_id,
+                "streamed": True,
+            }
+
+        # 需要改写：这时才把整段收下来
+        # 额度用满时：把这轮里主动提约定的句子删掉（明确问起的除外）
+        if _promise_trim_needed:
+            try:
+                import promise_limit as _pl5b
+
+                _a5 = "".join(str(x) for x in answer_stream)
+                _trimmed = _pl5b.trim_mentions(_a5)
+                answer_stream = _single_stream(_trimmed if _trimmed else _a5)
+            except Exception:
+                pass
+
+        # 承诺计数（流已被读完，这里只是读文本）
+        try:
+            import promise_limit as _pl3
+
+            _ans_s = "".join(str(x) for x in answer_stream)
+            answer_stream = _single_stream(_ans_s)
+            if _ans_s and (_pl3.is_explicit(task) is False) and any(
+                k in _ans_s for k in ("答应过", "上次说", "欠你", "小时候的事", "说好要")
+            ):
+                _pl3.record_mention()
+        except Exception:
+            pass
+
+        # 问"下两句"的兜底
+        try:
+            _nl = _pending_next_lines  # noqa: F821
+        except Exception:
+            _nl = None
+        if _nl:
+            try:
+                _cur = "".join(str(x) for x in answer_stream)
+                answer_stream = _single_stream(_cur)
+                if not any(_x[:6] in _cur for _x in _nl):
+                    import random as _rnd2
+
+                    _lead = _rnd2.choice(["接着是——", "接下来是——", "后面是——"])
+                    _txt = _lead + "「" + "」「".join(_nl) + "」♪"
+                    answer_stream = _single_stream(_txt)
+            except Exception:
+                pass
+
+        # 出口过滤：没有明确危险信号时，删掉"打 110/120/离开现场"这类句子
+        try:
+            import care_tier as _ct2
+
+            _cur_ct = "".join(str(x) for x in answer_stream)
+            _fixed_ct = _ct2.scrub_emergency(_cur_ct, task)
+            answer_stream = _single_stream(_fixed_ct)
+        except Exception:
+            pass
+
+        # 歌词/引用类：引文不在库里 → 判为编造
+        try:
+            import lyric_guard as _lg
+
+            _txt_l = "".join(str(x) for x in answer_stream)
+            _fixed_l = _lg.guard(task, _txt_l)
+            answer_stream = _single_stream(_fixed_l)
+        except Exception:
+            pass
+
+        if _guest_flag or _in_group:
+            try:
+                _g = "".join(str(x) for x in answer_stream)
+                _fixed_g = _gm2.scrub_answer(_g)
+                answer_stream = _single_stream(_fixed_g)
+            except Exception:
+                pass
+
+        try:
+            _text2 = "".join(str(x) for x in answer_stream) if answer_stream is not None else ""
+            _fixed = _clean_lore_answer(_text2, task)
+            if _fixed != _text2:
+                answer_stream = _single_stream(_fixed)
+            else:
+                answer_stream = _single_stream(_text2)
+        except Exception:
+            pass
+
+        if _pol:
+            try:
+                import safety
+
+                _text = "".join(str(x) for x in answer_stream) if answer_stream is not None else ""
+                if safety.has_stance(_text):
+                    trace.append({"event": "political_block", "level": "weak_replaced"})
+                    answer_stream = _single_stream(safety.deflect())
+                else:
+                    answer_stream = _single_stream(_text)
+            except Exception:
+                pass
+
         return {
             "answer_stream": answer_stream,
             "trace": trace,

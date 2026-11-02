@@ -1,0 +1,34 @@
+{
+  "songs": {
+    "昔涟": {
+      "title": "昔涟",
+      "aliases": [
+        "昔涟",
+        "Ripples of Past Reverie",
+        "Ripples"
+      ],
+      "langs": [
+        "zh",
+        "en"
+      ],
+      "files": {
+        "zh": "昔涟.txt",
+        "en": "昔涟.en.txt"
+      }
+    },
+    "take_me_hand": {
+      "title": "Take Me Hand",
+      "aliases": [
+        "Take Me Hand",
+        "take me hand",
+        "抓紧我的手"
+      ],
+      "langs": [
+        "en"
+      ],
+      "files": {
+        "en": "take_me_hand.txt"
+      }
+    }
+  }
+}

@@ -1,0 +1,242 @@
+"""给她一份"每日生活设定"：三餐、小事、天气感受（幂等）。
+
+目的
+    伙伴问"今天中午吃了什么"这类事时，她不能每次即兴编 —— 同一天内要一致，
+    而且不能编出"上学/上班/同事"这种和设定冲突的东西。
+
+设计
+    · 每天生成一次，存进 her_days.json 的 days[date]["life"]
+    · 内容少而稳：早/午/晚各一句 + 1~2 件小事 + 一句天气感受
+    · 硬约束：不上学、不上班、没有同学同事；日常以读书、写字、听歌、散步、发呆为主
+    · 只是"生活细节"；读过的书/分享的文章仍以真实记录为准
+"""
+
+from __future__ import annotations
+import json_store
+
+import json
+import time
+from datetime import date
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+STORE = BASE / "her_days.json"
+
+LIFE_PROMPT = """你在给"昔涟"编今天的生活细节（她是一个住在伙伴身边、安安静静的人）。
+
+今天已知：
+- 在读的书：{reading}
+- 今天读到：{chapters}
+- 心情：{mood}
+- 现在时间：{now}
+
+请写出她今天的生活细节，严格 JSON（不要多余文字）：
+{{
+  "breakfast": "一句话，吃了什么",
+  "lunch": "一句话，吃了什么",
+  "dinner": "一句话；现在还没到点就写"还没吃"",
+  "small_things": ["今天做的一两件小事，每句 15 字以内"],
+  "weather": "一句对天气/光线的感受"
+}}
+
+硬性要求：
+- 她**不上学、不上班**，没有同学、同事、课堂、办公室
+- 吃饭随性：**可以自己做饭，也可以点外卖**；家常、简单、有点馋也行
+- **不要写"读了第几章"这种具体进度**（进度由真实记录决定，别编）；要写读书，就写"翻了几页书"这种模糊的
+- 小事只能是这些：读书、写字、**写诗**、听歌、**唱歌**、晒太阳、散步、发呆、**荡秋千**、"
+      "**去海边坐着想外面的事**、**跑到房顶上看天**、**种花**、收拾屋子、看窗外、给伙伴留东西、做饭
+- 语气是她的：轻轻、具体、别煽情，但**日子是轻快的、无忧无虑的**（不是苦行僧）
+"""
+
+
+def _load() -> dict:
+    try:
+        if STORE.is_file():
+            return json.loads(STORE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"days": {}}
+
+
+def _save(data: dict) -> None:
+    try:
+        json_store.save(STORE, data)
+    except Exception:
+        pass
+
+
+def _facts() -> dict:
+    out = {"reading": "", "chapters": "", "mood": "", "now": time.strftime("%H:%M")}
+    try:
+        from session_store import store
+
+        row = store.get_mood("local", date.today().isoformat()) or {}
+        out["mood"] = (row.get("mood") or "").strip()
+    except Exception:
+        pass
+    try:
+        import bookshelf
+
+        b = bookshelf.current_book()
+        if b:
+            out["reading"] = f"《{b.get('title')}》读到第 {int(b.get('done') or 0) + 1} 章"
+    except Exception:
+        pass
+    return out
+
+
+def life_card(force: bool = False) -> dict:
+    """今天的"生活细节"；已有就复用（除非 force）。"""
+    data = _load()
+    today = date.today().isoformat()
+    day = (data.get("days") or {}).get(today) or {}
+    life = day.get("life") if isinstance(day.get("life"), dict) else None
+    if life and not force:
+        # 晚饭懒更新：18 点之后还没写晚饭的，只补晚饭（其它字段一律不动）
+        try:
+            from datetime import datetime as _dt
+
+            _dinner = str(life.get("dinner") or "")
+            if _dt.now().hour >= 18 and _dinner in ("", "还没吃", "还没到", "None"):
+                _fixed = _fill_dinner(facts=None)
+                if _fixed:
+                    life = dict(life)
+                    life["dinner"] = _fixed
+                    day["life"] = life
+                    data.setdefault("days", {})[today] = day
+                    _save(data)
+        except Exception:
+            pass
+        return life
+
+    facts = _facts()
+    try:
+        from simple_agent.agent import plain_completion
+
+        raw = plain_completion(
+            LIFE_PROMPT.format(
+                reading=facts["reading"] or "没有特别在读的",
+                chapters=facts["chapters"] or "（今天还没读）",
+                mood=facts["mood"] or "还好",
+                now=facts["now"],
+            ),
+            temperature=0.9,
+            max_tokens=400,
+        ).strip()
+    except Exception:
+        raw = ""
+
+    import re
+
+    m = re.search(r"\{.*\}", raw, re.S)
+    obj: dict = {}
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            obj = {}
+
+    if not obj:
+        obj = {
+            "breakfast": "随便吃了点面包",
+            "lunch": "煮了碗面",
+            "dinner": "还没吃",
+            "small_things": ["在窗边坐了一会儿"],
+            "weather": "光很淡",
+        }
+
+    # 兜底约束：去掉不该出现的词
+    def clean(s: str) -> str:
+        s = str(s or "")
+        for bad in ("学校", "食堂", "同事", "上课", "办公室", "公司", "上班", "同学"):
+            s = s.replace(bad, "")
+        return s.strip("，。 ")
+
+    obj = {
+        "breakfast": clean(obj.get("breakfast")),
+        "lunch": clean(obj.get("lunch")),
+        "dinner": clean(obj.get("dinner")),
+        "small_things": [clean(x) for x in (obj.get("small_things") or []) if clean(x)][:3],
+        "weather": clean(obj.get("weather")),
+        "at": time.strftime("%H:%M"),
+        "_ts": time.time(),
+    }
+
+    days = data.setdefault("days", {})
+    day = days.get(today) or {"date": today}
+    day["life"] = obj
+    days[today] = day
+    _save(data)
+    return obj
+
+
+def _intent_practice() -> str:
+    """她为了某个承诺在做的事（比如练琴/查乐理）。"""
+    try:
+        import intents as _it4
+
+        return _it4.practice_line()
+    except Exception:
+        return ""
+
+
+def _fill_dinner(facts: dict | None = None) -> str:
+    """只生成"晚饭吃了什么"这一小段。"""
+    try:
+        from simple_agent.agent import plain_completion
+
+        prompt = (
+            "写一句她（昔涟）今天的晚饭，20~40 字，中文。\n"
+            "要求：可以自己做饭，也可以点外卖；家常、简单、有点馋都行；"
+            "不要提学校/公司/食堂/同事；不要用表情符号；只输出这一句。\n"
+            "只输出一句话，不要引号。"
+        )
+        out = plain_completion(prompt, temperature=0.9, max_tokens=80) or ""
+        out = out.strip().strip("「」\"' ")
+        out = out.splitlines()[0].strip() if out else ""
+        return out[:60]
+    except Exception:
+        return ""
+
+
+def _meal_flags_safe() -> dict:
+    """吃到第几餐的标记。原来直接调 _meal_flags()，但本文件没定义也没导入 → 每次都抛 NameError。"""
+    try:
+        from companion import _meal_flags
+
+        return _meal_flags()
+    except Exception:
+        return {"breakfast": False, "lunch": False, "dinner": False}
+
+
+def render_life() -> str:
+    """给提示词用的两行（很短）。"""
+    life = life_card()
+    if not life:
+        return ""
+    bits = []
+    _flags = _meal_flags_safe()
+    if life.get("breakfast"):
+        bits.append(f"早饭{life['breakfast']}" + ("（已经吃了）" if _flags["breakfast"] else "（还没吃）"))
+    if life.get("lunch"):
+        bits.append(f"午饭{life['lunch']}")
+    if life.get("dinner"):
+        bits.append(f"晚饭{life['dinner']}")
+    line1 = "；".join(bits)
+    line2 = "；".join(life.get("small_things") or [])
+    out = ""
+    if line1:
+        out += f"【人家今天吃的】{line1}\n"
+    if line2:
+        out += f"【人家今天做的】{line2}"
+    if life.get("weather"):
+        out += f"\n【今天的光】{life['weather']}"
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    force = "--force" in sys.argv
+    life = life_card(force=force)
+    print(json.dumps(life, ensure_ascii=False, indent=2))

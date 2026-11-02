@@ -1,0 +1,9 @@
+# 云端部署用的最小依赖（没有 streamlit / chromadb，镜像更小、启动更快）
+fastapi
+uvicorn
+openai
+pydantic
+python-dotenv
+requests
+Pillow
+pymysql

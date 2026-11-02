@@ -76,6 +76,22 @@ header {
     background: transparent !important;
 }
 
+/* ===== 独立应用窗口模式：把"浏览器感"的东西全部收掉 =====
+   （用 launcher/tray.pyw 以 Edge 的 --app 模式打开时，配合这些规则就像个桌面程序） */
+[data-testid="stToolbar"] {display: none !important;}       /* 右上角的 Deploy/菜单 */
+[data-testid="stDecoration"] {display: none !important;}    /* 顶部彩色装饰条 */
+[data-testid="stStatusWidget"] {display: none !important;}  /* 右下角 Running 状态 */
+.stDeployButton {display: none !important;}
+#MainMenu {visibility: hidden;}
+header[data-testid="stHeader"] {height: 0 !important; background: transparent !important;}
+[data-testid="stAppViewContainer"] > .main {padding-top: 1rem !important;}
+[data-testid="stSidebar"] > div:first-child {padding-top: 1rem !important;}
+
+/* 滚动条收窄一点，更像原生应用 */
+::-webkit-scrollbar {width: 8px; height: 8px;}
+::-webkit-scrollbar-thumb {background: rgba(255, 156, 172, 0.55); border-radius: 999px;}
+::-webkit-scrollbar-track {background: transparent;}
+
 /* 设置专属背景图 */
 .stApp {
     __BG_IMAGE__
@@ -140,6 +156,139 @@ section[data-testid="stSidebar"] {
     font-size: 12px;
     font-style: italic;
 }
+
+/* ================= C 段：应用化增强（A+） =================
+   目标：把"Streamlit 网页"打扮成"桌面聊天应用"。
+   只动视觉，不动任何功能。 */
+
+/* 顶部品牌栏（由 app.py 注入的 HTML） */
+.app-topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 18px;
+    margin: 0 0 14px 0;
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(18px) saturate(1.25);
+    border: 1px solid rgba(255, 182, 193, 0.5);
+    border-radius: 18px;
+    box-shadow: 0 8px 24px rgba(255, 156, 172, 0.18);
+}
+.app-topbar .app-avatar {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 182, 193, 0.95);
+    object-fit: cover;
+    flex-shrink: 0;
+}
+.app-topbar .app-titles { display: flex; flex-direction: column; line-height: 1.25; }
+.app-topbar .app-name { font-size: 17px; font-weight: 700; color: #d8465f; letter-spacing: 1px; }
+.app-topbar .app-sub { font-size: 10px; color: #bda0a8; letter-spacing: 3.5px; }
+.app-topbar .app-status {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: #8a6b73;
+    background: rgba(255, 245, 248, 0.9);
+    border: 1px solid rgba(255, 182, 193, 0.6);
+    border-radius: 999px;
+    padding: 5px 12px;
+    max-width: 46%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.app-topbar .app-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #6fd39a;
+    box-shadow: 0 0 8px rgba(111, 211, 154, 0.9);
+    flex-shrink: 0;
+}
+
+/* 主区域：限宽居中（大屏上不再拉满），并收一点上边距 */
+[data-testid="stAppViewBlockContainer"], .block-container {
+    max-width: 940px !important;
+    margin: 0 auto !important;
+    padding-top: 1.4rem !important;
+    padding-bottom: 6.5rem !important;
+}
+
+/* 侧边栏：像导航栏一样窄一些；展开项做成卡片 */
+section[data-testid="stSidebar"] { width: 322px !important; }
+section[data-testid="stSidebar"] [data-testid="stExpander"] {
+    background: rgba(255, 255, 255, 0.62);
+    border: 1px solid rgba(255, 182, 193, 0.55) !important;
+    border-radius: 14px !important;
+    overflow: hidden;
+    margin-bottom: 9px;
+}
+section[data-testid="stSidebar"] [data-testid="stExpander"] summary {
+    font-weight: 600;
+    color: #c2415c;
+    font-size: 14px;
+}
+
+/* 按钮：胶囊、紧凑、统一 */
+.stButton > button, [data-testid="stFormSubmitButton"] > button, .stDownloadButton > button {
+    border-radius: 999px !important;
+    padding: 7px 18px !important;
+    font-size: 13px !important;
+    min-height: 36px !important;
+    font-weight: 500 !important;
+}
+
+/* 文件上传区：明显的拖拽区 */
+[data-testid="stFileUploaderDropzone"] {
+    border: 2px dashed rgba(255, 156, 172, 0.8) !important;
+    border-radius: 16px !important;
+    background: rgba(255, 246, 249, 0.8) !important;
+    min-height: 96px;
+}
+
+/* 聊天输入：更大更舒服 */
+[data-testid="stChatInput"] textarea {
+    font-size: 15.5px !important;
+    min-height: 54px !important;
+    line-height: 1.65 !important;
+}
+
+/* 收起底部的那层"底栏底色"，让输入框浮在背景上更干净 */
+[data-testid="stBottom"] { background: linear-gradient(to top, rgba(255, 240, 245, 0.92), rgba(255, 240, 245, 0)) !important; }
+
+/* 标题别再是网页那种巨大字号 */
+h1 { font-size: 1.55rem !important; letter-spacing: 0.5px; }
+h2 { font-size: 1.25rem !important; }
+
+/* 表格/代码块在玻璃背景上也要看得清 */
+[data-testid="stCode"] pre, .stCode pre { border-radius: 12px !important; }
+
+/* 常驻悬浮按钮（切换「聊天 / 她的日记」）—— 不用再划回页面顶部 */
+.st-key-fab_diary, .st-key-fab_back {
+    position: fixed !important;
+    right: 26px !important;
+    bottom: 112px !important;
+    z-index: 100000 !important;
+    width: auto !important;
+}
+.st-key-fab_diary button, .st-key-fab_back button {
+    width: 54px !important;
+    height: 54px !important;
+    min-height: 54px !important;
+    border-radius: 50% !important;
+    padding: 0 !important;
+    font-size: 22px !important;
+    line-height: 1 !important;
+    background: linear-gradient(135deg, #ffb6c1, #ff8fab) !important;
+    box-shadow: 0 10px 26px rgba(255, 120, 150, 0.45) !important;
+    border: 2px solid rgba(255, 255, 255, 0.85) !important;
+}
+.st-key-fab_diary button:hover, .st-key-fab_back button:hover {
+    transform: translateY(-2px) scale(1.04) !important;
+    box-shadow: 0 14px 30px rgba(255, 120, 150, 0.6) !important;
+}
 """
 
 
@@ -158,21 +307,76 @@ def get_base64_image(name: str) -> str | None:
     return value
 
 
+# 背景图允许的文件名（按顺序找，找到哪个用哪个）
+BACKGROUND_NAMES = ("background.png", "background.jpg", "background.jpeg", "background.webp")
+
+
+def find_background_file():
+    """在项目根目录找背景图；没有就返回 None。"""
+    for name in BACKGROUND_NAMES:
+        path = config.BASE_DIR / name
+        if path.is_file():
+            return path
+    return None
+
+
+def image_mime(path) -> str:
+    """按文件头判断真实图片类型。
+
+    为什么要这样：用户很可能把 jpg 直接改名成 .png，
+    若声明成 image/png 却塞 jpg 数据，浏览器会渲染失败。
+    """
+    try:
+        head = path.read_bytes()[:12]
+    except Exception:
+        return "image/png"
+    if head[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/png"
+
+
 def background_declarations() -> tuple[str, str]:
     """返回 (A 段用的完整背景声明, B 段用的背景声明)；没有图就降级成粉色渐变。"""
-    b64 = get_base64_image("background.png")
-    if b64:
-        image_part = f"background-image: url('data:image/png;base64,{b64}');"
-        style_part = (
-            f"{image_part} background-size: cover; background-position: center; "
-            f"background-attachment: fixed;"
-        )
-    else:
-        image_part = f"background: {DEFAULT_GRADIENT};"
-        style_part = image_part
+    path = find_background_file()
+    if path is not None:
+        b64 = get_base64_image(path.name)
+        if b64:
+            mime = image_mime(path)
+            image_part = f"background-image: url('data:{mime};base64,{b64}');"
+            style_part = (
+                f"{image_part} background-size: cover; background-position: center; "
+                f"background-attachment: fixed;"
+            )
+            return style_part, image_part
+
+    image_part = f"background: {DEFAULT_GRADIENT};"
+    style_part = image_part
     return style_part, image_part
 
 
 def build_css() -> str:
     style_part, image_part = background_declarations()
-    return CSS_TEMPLATE.replace("__BG_STYLE__", style_part).replace("__BG_IMAGE__", image_part)
+    css = CSS_TEMPLATE.replace("__BG_STYLE__", style_part).replace("__BG_IMAGE__", image_part)
+    # 关掉实时毛玻璃：backdrop-filter 要显卡每帧重算，按音量键/弹窗重合成时会整页发糊甚至卡住
+    css += """
+/* XILIAN_NO_BLUR: 用半透明色块替代实时模糊，省显卡、避免重合成时发糊 */
+* {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* 只给聊天卡片/折叠框加底色；别碰容器（否则会像盖了层雾） */
+.stChatMessage, [data-testid="stExpander"] {
+  background-color: rgba(255, 255, 255, 0.78) !important;
+}
+/* Streamlit 重跑时会把旧内容调暗（data-stale），看起来就是"蒙了一层雾"——这里抵消掉 */
+[data-stale="true"], .stale-element {
+  opacity: 1 !important;
+  transition: none !important;
+  filter: none !important;
+}
+"""
+    return css

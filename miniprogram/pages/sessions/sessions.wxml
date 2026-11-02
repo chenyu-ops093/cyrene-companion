@@ -1,0 +1,72 @@
+<view class="page">
+  <!-- 我的头像（只能改自己的；昔涟的头像不在这里改） -->
+  <view class="profile">
+    <image class="profile-avatar" src="{{userAvatar}}" mode="aspectFill" />
+    <view class="profile-info">
+      <view class="profile-name">我的头像</view>
+      <view class="profile-tip">只有你自己看得到 · 改不了昔涟的</view>
+    </view>
+    <view class="profile-btn" bindtap="changeAvatar">换一张</view>
+    <view class="profile-btn ghost" bindtap="resetAvatar">默认</view>
+  </view>
+
+  <!-- 写一句涟漪：写下的会进自己的签池 -->
+  <view class="write" bindtap="writeBlessing">
+    <view class="write-ico">✍</view>
+    <view class="write-info">
+      <view class="write-title">写一句涟漪</view>
+      <view class="write-tip">
+        {{blessingCount ? '已写 ' + blessingCount + ' 句 · 会进签池，以后有机会抽到' : '写下的会进签池，以后有机会抽到'}}
+      </view>
+    </view>
+    <view class="write-btn">写一个</view>
+  </view>
+
+  <!-- 情绪花圃入口 -->
+  <view class="write" bindtap="goGarden">
+    <view class="write-ico">🌸</view>
+    <view class="write-info">
+      <view class="write-title">情绪花圃与纪念日</view>
+      <view class="write-tip">每天种一朵心情花，重要日子她替你记着</view>
+    </view>
+    <view class="write-btn">去看看</view>
+  </view>
+
+  <!-- 她的留言开关 -->
+  <view class="write">
+    <view class="write-ico">💌</view>
+    <view class="write-info">
+      <view class="write-title">她会主动给你留言</view>
+      <view class="write-tip">一天最多一条 · 你打开小程序才看得到</view>
+    </view>
+    <switch checked="{{proactiveOn}}" color="#ff9cac" bindchange="toggleProactive" />
+  </view>
+
+  <view class="head">
+    <view class="hint">点一条切换会话；长按右侧按钮改名/清空/删除</view>
+    <view class="new" bindtap="create">＋ 新会话</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+  <view wx:elif="{{!sessions.length}}" class="empty">还没有会话，点右上角新建一个吧~</view>
+
+  <view
+    wx:for="{{sessions}}"
+    wx:key="id"
+    class="item {{item.id === currentId ? 'on' : ''}}"
+    data-id="{{item.id}}"
+    bindtap="pick"
+  >
+    <view class="info">
+      <view class="name">{{item.title}}</view>
+      <view class="meta">{{item.count}} 条消息 · 更新于 {{item.updated}}</view>
+    </view>
+    <view class="btns">
+      <view class="btn" catchtap="rename" data-id="{{item.id}}">改名</view>
+      <view class="btn" catchtap="clear" data-id="{{item.id}}">清空</view>
+      <view class="btn danger" catchtap="remove" data-id="{{item.id}}">删除</view>
+    </view>
+  </view>
+
+  <view class="bottom-space"></view>
+</view>

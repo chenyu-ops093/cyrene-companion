@@ -1,0 +1,43 @@
+# 不要打进镜像的东西（越小上传越快、越不容易泄露隐私）
+
+# 隐私 / 数据：绝对不要进镜像
+.env
+api_secret.key
+sessions.db
+sessions.db-wal
+sessions.db-shm
+chat_history.json
+summaries.json
+summaries_v2.json
+memory_state.json
+trace.jsonl
+chroma_db/
+audio_cache/
+logs/
+static_api/
+data/
+
+# 开发环境与缓存
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.gitignore
+.vscode/
+myagent.code-workspace
+test_sandbox_db/
+
+# 桌面端相关（云端用不到）
+launcher/
+*.lnk
+*.ico
+*.jpg
+eval_cases.json
+run_eval.py
+selfcheck.py
+api_selftest.py
+ingest_lore.py
+view_memory.py
+test_*.py

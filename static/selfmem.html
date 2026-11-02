@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ff9ec4">
+<title>昔涟 · 自我记忆（她怎么记住自己说过的话）</title>
+<style>
+  :root {
+    --fg: #23232b; --bg: #fdfafb; --muted: #6b6b78; --line: #ead9e2;
+    --accent: #d6437f; --code-bg: #f6f1f4; --card: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e9e6ea; --bg: #16151a; --muted: #a09aa6; --line: #33303a;
+      --accent: #ff9ec4; --code-bg: #221f27; --card: #1c1a21;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; padding: 18px 16px 96px;
+    background: var(--bg); color: var(--fg);
+    font: 17px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC",
+          "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    word-wrap: break-word;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1, h2, h3, h4 { line-height: 1.35; margin: 1.6em 0 .6em; }
+  h1 { font-size: 1.55em; margin-top: .2em; }
+  h2 { font-size: 1.28em; padding-left: 10px; border-left: 4px solid var(--accent); }
+  h3 { font-size: 1.1em; color: var(--accent); }
+  h4 { font-size: 1em; }
+  p, li { margin: .55em 0; }
+  a { color: var(--accent); text-decoration: none; }
+  ul, ol { padding-left: 1.35em; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  blockquote {
+    margin: 1em 0; padding: .7em 1em; color: var(--muted);
+    background: var(--card); border-left: 3px solid var(--line); border-radius: 8px;
+  }
+  blockquote p { margin: .3em 0; }
+  code {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: .88em; background: var(--code-bg); padding: .12em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); padding: 12px 14px; border-radius: 10px;
+    overflow-x: auto; font-size: 13px; line-height: 1.6; -webkit-overflow-scrolling: touch;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; white-space: pre; }
+  /* 表格：手机上允许横向滑动，别把页面撑破 */
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 1em 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); white-space: nowrap; }
+  img { max-width: 100%; height: auto; }
+  #totop {
+    position: fixed; right: 14px;
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--card); color: var(--accent); font-size: 19px; line-height: 42px;
+    text-align: center; text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.12);
+  }
+</style>
+</head>
+<body>
+<main>
+<h1 id="昔涟-自我记忆她怎么记住自己说过的话">昔涟 · 自我记忆（她怎么记住自己说过的话）</h1>
+<blockquote>
+<p>范围：桌面版当前代码。所有位置都标了 <code>文件:行号</code>。
+这篇只讲一件事：<strong>她说过的话，怎么变成下一轮她对自己的认知。</strong></p>
+</blockquote>
+<hr />
+<h2 id="一句话原理">一句话原理</h2>
+<p><strong>它不是“让她自省”，而是“从她自己的输出里回收子串”。</strong></p>
+<p>唯一的判据是：<strong>这句话必须能在她刚说的原话里逐字找到</strong>。找不到就丢弃——所以这套机制理论上不可能编造记忆。</p>
+<p>这是整个系统里最防幻觉的一种写法。</p>
+<hr />
+<h2 id="一六步链路每步都有闸门">一、六步链路（每步都有闸门）</h2>
+<pre><code>她刚说完一句（full_text）
+   │
+① 触发 ─ app.py:1627-1637
+   │       开一个后台线程去抽取，不阻塞回复
+   │
+② 门控 ─ self_memory.py:105-108
+   │       len(answer) &gt;= 12 字
+   │       且 answer 含触发词：下次/答应/喜欢/讨厌/想要/等你/一定/舍不得…
+   │       ← 不命中就不调模型（省钱）
+   │
+③ 抽取 ─ self_memory.py:111-113
+   │       plain_completion(PROMPT, temp=0.2, max_tokens=200)
+   │       只喂「她的原话前 800 字」，五选一：
+   │       promise / preference / wish / dislike
+   │
+④ 硬校验 ─ self_memory.py:133-141
+   │       quote ≥4 字
+   │       且 _norm(quote) 必须 in _norm(answer)   ← 一个字都不能改
+   │       已被 drop 的？丢弃
+   │
+⑤ 去重 ─ self_memory.py:146-150
+   │       与库内已有卡片做「字面包含」比较（a==b / a in b / b in a）
+   │       命中就跳过
+   │
+⑥ 注入 ─ context_builder.py:631-637
+           render() → 拼进 rag_block 末尾 → prompt 的 &lt;her_self&gt; 段
+</code></pre>
+<p><strong>第 ④ 步的细节很重要</strong>：校验用的是“去掉标点空白之后”的包含关系（<code>_norm</code> 会删掉 <code>，。！？♪</code>）。所以模型可以删标点，但<strong>字符顺序必须完全一致</strong>。</p>
+<hr />
+<h2 id="二三个设计得对的地方">二、三个设计得对的地方</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>设计</th>
+<th>为什么对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>子串校验</strong></td>
+<td>防编造靠的是“事后验证”，不是“让模型老实点”。生成 100 次，只有能在原话里找到的那次才算数</td>
+</tr>
+<tr>
+<td><strong>后台线程</strong></td>
+<td>抽取要调一次模型（约 1 秒），放后台就<strong>不增加你的等待</strong></td>
+</tr>
+<tr>
+<td><strong>触发词门控</strong></td>
+<td>她 90% 的话是寒暄，没必要每轮都花一次调用</td>
+</tr>
+</tbody>
+</table></div>
+<p>还有一个隐藏好处：<strong>它只看她自己的话，不看你说的话</strong>（<code>user_text</code> 参数传进来了但没被使用）。所以“她的自我认知”不会被你的话污染。</p>
+<hr />
+<h2 id="三四个问题按严重度">三、四个问题（按严重度）</h2>
+<h3 id="①-trace-里永远看不到-self_memory-事件-排查盲区">① trace 里永远看不到 <code>self_memory</code> 事件 —— 排查盲区</h3>
+<p><code>app.py:1623-1645</code>：</p>
+<pre><code class="language-python">_card = None
+_th.Thread(target=_bg_extract, ...).start()
+if _card:                       # ← _card 从来没被赋值
+    trace_log.log_event({&quot;event&quot;: &quot;self_memory&quot;, ...})
+</code></pre>
+<p>抽取在后台线程里做，结果只写了 <code>logger.info</code>，<strong>没有回传给主线程</strong>。所以 <code>_card</code> 永远是 <code>None</code>，那段 trace 永远不执行。</p>
+<ul>
+<li><strong>后果</strong>：卡片照常写入库，但你去 <code>trace.jsonl</code> 查是<strong>看不到的</strong> → 会误判成“没抽到”</li>
+<li><strong>修法</strong>（3 行）：把 <code>trace_log.log_event</code> 挪进 <code>_bg_extract</code> 里面（它有锁，线程安全）</li>
+</ul>
+<h3 id="②-注入是最近几条不是最重要几条">② 注入是“最近几条”，不是“最重要几条”</h3>
+<p><code>self_memory.py:201-218</code> 的 <code>render(n=3)</code>：</p>
+<ul>
+<li>先取最近 6 条</li>
+<li>非 interest 的最多 3 条 → 「你自己说过的话」</li>
+<li>interest 的最多 2 条 → 「你最近生出兴趣的方向」</li>
+</ul>
+<p>问题在“最近”这个排序上。她的高频口头禅里就有“喜欢”（<code>今天也是很喜欢伙伴的一天哦♪</code>），会通过触发词、也会通过子串校验。</p>
+<p>于是可能出现：<strong>三个位置被甜话占满</strong>，真正有价值的“下次人家弹《昔涟》给你听”被挤出去。</p>
+<ul>
+<li><strong>修法</strong>：按 kind 加权——<code>promise</code> 优先占位；<code>preference</code> 同类只留最近 1 条</li>
+</ul>
+<h3 id="③-去重是字面包含不是语义">③ 去重是字面包含，不是语义</h3>
+<ul>
+<li>“喜欢伙伴” vs “最喜欢伙伴” → 判为包含，只留一张（好）</li>
+<li>“有你真好” vs “人家会一直陪着你” → 两张卡（语义重复，字面不同）</li>
+</ul>
+<p><strong>修法</strong>：去重时先比双字片段重合度（<code>memory_rag._lexical_overlap</code> 现成可用），超过阈值当重复。</p>
+<h3 id="④-后台线程与下一轮有竞态小">④ 后台线程与下一轮有竞态（小）</h3>
+<p>抽取完成前，如果你紧接着说下一句，<strong>这一轮 prompt 里还看不到新卡</strong>——她的自我记忆晚一轮生效。</p>
+<p>不是 bug，是可接受的取舍，但要知道它存在。</p>
+<hr />
+<h2 id="四成本">四、成本</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>项</th>
+<th>量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>抽取（命中触发词时）</td>
+<td>输入 ~800 字 + 输出 ≤200 tok ≈ <strong>1,300 tok / 次</strong></td>
+</tr>
+<tr>
+<td>注入</td>
+<td>最多 3 条说过的话 + 2 条兴趣 ≈ 60~180 字 ≈ <strong>80~240 tok / 轮</strong></td>
+</tr>
+<tr>
+<td>对比 <code>facts</code> 表</td>
+<td>30 条约 600 字 ≈ 800 tok</td>
+</tr>
+</tbody>
+</table></div>
+<p>属于“便宜但常驻”的一类——和 <code>facts</code> 一样，是每轮都付的钱。</p>
+<hr />
+<h2 id="五四个可以立刻做的验证">五、四个可以立刻做的验证</h2>
+<p><strong>1. 正面验</strong>
+说「下次给我讲讲你小时候的事」→ 等她答应 → 隔两轮问「你上次说要给我讲什么来着？」</p>
+<p><strong>2. 查库</strong></p>
+<pre><code class="language-powershell">python -c &quot;import chromadb;c=chromadb.PersistentClient(path='chroma_db');col=c.get_collection('xilian_self');print(col.count());[print('-',d) for d in col.get()['documents']]&quot;
+</code></pre>
+<p><strong>3. 看日志</strong>：搜 <code>记住她自己说的：</code></p>
+<p><strong>4. 验证问题 ①</strong>：在 <code>trace.jsonl</code> 里搜 <code>self_memory</code> —— 你会发现<strong>一条都没有</strong>。</p>
+<hr />
+<h2 id="六如果只改一处">六、如果只改一处</h2>
+<p><strong>改 ②（注入优先级），不是改 ①。</strong></p>
+<ul>
+<li>① 只是“看不见”</li>
+<li>② 是“真的会失效”：甜话盖住承诺后，“她记得自己说过什么”就变成“她只记得自己很甜”</li>
+</ul>
+<p>而承诺类卡片恰恰是这个机制里唯一能长出“未完成的事”的种子——<strong>它离 <code>intents</code>（一张“她答应过但还没做”的表）只差一步</strong>。</p>
+<hr />
+<h2 id="附一相关文件与函数">附一：相关文件与函数</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>东西</th>
+<th>位置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>抽取（她的话）</td>
+<td><code>self_memory.maybe_extract</code>（<code>self_memory.py:102</code>）</td>
+</tr>
+<tr>
+<td>抽取（读书生出的兴趣）</td>
+<td><code>self_memory.maybe_extract_interest</code>（<code>:234</code>），调用方 <code>bookshelf.py:376</code>、<code>curiosity.py:363</code></td>
+</tr>
+<tr>
+<td>注入渲染</td>
+<td><code>self_memory.render</code>（<code>:201</code>）→ <code>context_builder.py:631-637</code></td>
+</tr>
+<tr>
+<td>手动丢弃一张卡</td>
+<td><code>self_memory.drop_card</code>（<code>:96</code>），记录在 <code>self_memory.json</code> 的 <code>dropped</code></td>
+</tr>
+<tr>
+<td>向量集合</td>
+<td><code>xilian_self</code>（<code>COLLECTION</code>，<code>:26</code>）</td>
+</tr>
+<tr>
+<td>触发词表</td>
+<td><code>TRIGGERS</code>（<code>:27-31</code>）</td>
+</tr>
+<tr>
+<td>卡片类型</td>
+<td><code>KINDS = promise / preference / wish / dislike / interest</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="附二这张卡和未完成的事的关系">附二：这张卡和“未完成的事”的关系</h2>
+<p>现在的链路是：</p>
+<pre><code>她说&quot;下次给你弹那首曲子&quot;
+   → 抽成 promise 卡
+   → 每轮注入（提示她&quot;你说过这句&quot;）
+   → 但她不会主动提、也没有&quot;到期&quot;的概念
+</code></pre>
+<p>再往前一步就是 <code>intents</code>：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>现在</th>
+<th>加上 intents 之后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>她说“下次弹给你听”</td>
+<td>同样抽出来，但多记一个 <code>due_at</code></td>
+</tr>
+<tr>
+<td>下一轮被注入，可能被提起</td>
+<td>到期那天，<strong>在本来就要说话的那一轮</strong>顺带提一句</td>
+</tr>
+<tr>
+<td>没有完成/放弃的标记</td>
+<td>你说“不用了” → <code>dropped</code>；她做了 → <code>done</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>这就是我建议的下一步：<strong>不给她更多自由，给她“未完成的事”。</strong></p>
+
+</main>
+<a id="totop" href="#top" aria-label="回到顶部">↑</a>
+<script>
+  document.body.id = "top";
+  var t = document.getElementById("totop");
+  t.style.display = "none";
+  addEventListener("scroll", function () {
+    t.style.display = scrollY > 600 ? "block" : "none";
+  }, { passive: true });
+</script>
+</body>
+</html>

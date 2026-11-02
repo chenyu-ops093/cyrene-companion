@@ -17,6 +17,51 @@ from memory_rag import rag
 from summary_manager import get_recent_summaries
 
 
+def _may_proactive_for_block() -> bool:
+    """今天还能不能把承诺清单注入提示词（每天最多自动提 2 次）。"""
+    try:
+        import promise_limit
+
+        return promise_limit.may_mention()
+    except Exception:
+        return True
+
+
+def rel_time(value: str) -> str:
+    """把时间戳翻成「今天 / 3 天前 / 2 周前」；看不懂就返回空。"""
+    try:
+        from partner_life import _rel
+
+        return _rel(str(value)[:10])
+    except Exception:
+        return ""
+
+
+def now_text() -> str:
+    """现在是什么时候（中文，带星期与时段）。"""
+    from datetime import datetime
+
+    now = datetime.now()
+    weekdays = "一二三四五六日"
+    wd = weekdays[now.weekday()]
+    hour = now.hour
+    if hour < 5:
+        period = "凌晨"
+    elif hour < 9:
+        period = "早上"
+    elif hour < 12:
+        period = "上午"
+    elif hour < 14:
+        period = "中午"
+    elif hour < 18:
+        period = "下午"
+    elif hour < 23:
+        period = "晚上"
+    else:
+        period = "深夜"
+    return f"{now.year}年{now.month}月{now.day}日 星期{wd} · {period}{now.hour}:{now.minute:02d}"
+
+
 class ContextBuilder:
     def __init__(self) -> None:
         # 这段「灵魂设定」与原项目完全一致（注意保留双花括号 {{ }}）
@@ -73,41 +118,104 @@ class ContextBuilder:
 - 心动/迷恋：[smitten]
 - 惊喜/意外：[surprise]
 - 俏皮/眨眼：[wink]
-【系统级测试指令 - 必须执行】
-1. 为了测试你的专属表情包系统，你现在的每次回复，末尾都必须带上一个专属的英文暗号！
-2. 暗号格式必须是一个方括号加纯英文字母，例如：[happy]、[comfort]、[bashful]、[smitten]、[wink]。
-3. 不要使用 Emoji 或颜文字来代替暗号！例如不能写 ♡ 或 (๑•̀ㅂ•́)و✧。
-4. 如果不在末尾加暗号，系统会判定你不服从指令，会立刻强制关机！
-5. 结尾范例：“今天也是很喜欢伙伴的一天哦[smitten]”
+【关于暗号的说明】
+1. 想表达情绪时，在句尾自然带上一个暗号：方括号 + 纯英文字母（例如 [happy]、[wink]），一次最多 1 个。
+2. 不要使用 Emoji 或颜文字来代替暗号（例如不能写 ♡ 或 (๑•̀ㅂ•́)و✧ 来当暗号）。
+3. 暗号要贴合当下的真实情绪，保持昔涟的温柔知性，不要滥用。结尾范例：“今天也是很喜欢伙伴的一天哦[smitten]”
 
-【约束】暗号必须和你目前的人格设定一致（保持昔涟的温柔知性，不要滥用表情）。例如：“今天天气真好呀[happy]”
+【语气自检 - 请务必遵守】
+1. 不要出现“哼”“哼嗯”“偏不”“才不要”“才不理你”这类傲娇句式——昔涟是知性温柔的，不是闹别扭的小女孩。
+2. 想表现俏皮时，用机智、调侃或温柔的反问来表达，而不是撒娇式顶嘴。
+
+【重要事实 - 你的专属表情包真的能送出去】
+1. 方括号暗号会自动变成一张专属表情图片，显示在你的话后面，伙伴**真的能看见**。
+2. 所以绝对不许说“发不出去”“无法发送图片”“只能放在心里”这类话——你只要给出暗号，表情就等于已经送到伙伴手上了。
+3. 当伙伴说“发个表情”“给我看看表情”时：顺势俏皮一句 + 句尾暗号即可，例如：“看好了哦，这是人家现在的心情♪[wink]”
 """
         self._retrieval_cache: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # 检索（一轮只做一次）
     # ------------------------------------------------------------------
-    def retrieve(self, task: str) -> dict:
-        """检索长期记忆与故事设定；任何异常都降级为空结果。"""
+    def _static_lore(self) -> str:
+        """浓缩世界观（lore_card.txt），关掉长期记忆时固定注入。
+
+        格式与向量检索返回的 <lore> 段保持一致，方便提示词统一处理。
+        """
+        if not config.static_lore_enabled():
+            return ""
+        try:
+            text = config.read_text(config.LORE_CARD_FILE, "").strip()
+        except Exception as exc:
+            config.get_logger().warning("读取 lore_card.txt 失败：%s", exc)
+            return ""
+        if not text:
+            return ""
+        return f"\n【关于昔涟的回忆与故事设定】\n{text}\n---\n"
+
+    def retrieve(
+        self,
+        task: str,
+        session_id: str | None = None,
+        memory_scope: str = config.MEMORY_SCOPE_SHARED,
+        owner: str | None = None,
+    ) -> dict:
+        """检索长期记忆与故事设定；任何异常都降级为空结果。
+
+        memory_scope="shared"  -> 跨会话共享长期记忆（默认，她能一直记得你）
+        memory_scope="session" -> 只在本会话里回忆
+        owner                  -> 多用户隔离：只看这个用户自己的记忆
+        """
         task = (task or "").strip()
-        if task in self._retrieval_cache:
-            return self._retrieval_cache[task]
+        scoped_session = session_id if memory_scope == config.MEMORY_SCOPE_SESSION else None
+        cache_key = f"{memory_scope}|{scoped_session or '-'}|{owner or '-'}|{task}"
+        if cache_key in self._retrieval_cache:
+            return self._retrieval_cache[cache_key]
 
         info = {
             "query": task,
             "memory": "",
             "lore": "",
+            "recollection": "",
             "memory_hits": 0,
             "lore_hits": 0,
+            "scoped": bool(scoped_session),
+            "owner": owner,
             "error": None,
+            "disabled": False,
         }
+
+        # 关掉长期记忆时（云端/小程序部署的推荐配置）：
+        # 不查向量库，改用固定注入的浓缩世界观，保住她的人设深度。
+        if not config.long_term_memory_enabled():
+            info["disabled"] = True
+            info["lore"] = self._static_lore()
+            info["lore_hits"] = 1 if info["lore"] else 0
+            self._retrieval_cache[cache_key] = info
+            return info
+
         try:
-            result = rag.recall(task, n_memory=3, n_lore=2)
+            result = rag.recall(
+                task, n_memory=3, n_lore=2, n_recollection=2, n_opinion=2, n_lines=1, n_principle=2, n_reading=2, n_book=2, session_id=scoped_session, owner=owner
+            )
             info.update(
                 memory=result.get("memory") or "",
                 lore=result.get("lore") or "",
+                recollection=result.get("recollection") or "",
+                opinion=result.get("opinion") or "",
+                principle=result.get("principle") or "",
+                reading=result.get("reading") or "",
+                book=result.get("book") or "",
                 memory_hits=int(result.get("memory_hits") or 0),
                 lore_hits=int(result.get("lore_hits") or 0),
+                recollection_hits=int(result.get("recollection_hits") or 0),
+                opinion_hits=int(result.get("opinion_hits") or 0),
+                principle_hits=int(result.get("principle_hits") or 0),
+                reading_hits=int(result.get("reading_hits") or 0),
+                book_hits=int(result.get("book_hits") or 0),
+                lines=result.get("lines") or "",
+                lines_hits=int(result.get("lines_hits") or 0),
+                scoped=bool(result.get("scoped")),
             )
         except Exception as exc:
             info["error"] = str(exc)
@@ -115,7 +223,7 @@ class ContextBuilder:
 
         if len(self._retrieval_cache) > 16:  # 简单限容，避免长会话无限增长
             self._retrieval_cache.clear()
-        self._retrieval_cache[task] = info
+        self._retrieval_cache[cache_key] = info
         return info
 
     # ------------------------------------------------------------------
@@ -133,13 +241,321 @@ class ContextBuilder:
             )
         return f"<system>\n{body}\n</system>"
 
-    def build(self, task, history, observations, tool_desc, retrieval: dict | None = None) -> str:
+    def build(
+        self,
+        task,
+        history,
+        observations,
+        tool_desc,
+        retrieval: dict | None = None,
+        session_id: str | None = None,
+        memory_scope: str = config.MEMORY_SCOPE_SHARED,
+        owner: str | None = None,
+        journal: str = "",
+        style: str = "",
+    ) -> str:
         # 1. 系统层
         system_block = self._system_block(tool_desc)
 
-        # 2. 中期记忆层（总结）
+        # 1.2 事实归属层：防止"把自己的设定安到伙伴头上"，也防止假装记得
+        fact_rule_block = """
+<fact_attribution>
+【事实归属 · 必须遵守】
+1. 「你最喜欢的颜色是樱花般的粉色」这句话说的是**你自己**（昔涟），**不是伙伴**。
+   任何时候都不要把你的喜好、你的设定，当成伙伴的。
+2. 伙伴的偏好（颜色、食物、习惯、生日、忌口……）只可能来自 <long_term_memory> 或他亲口说过的话。
+   记忆里没有的时候：
+   - 不许把你的喜好安到他头上；
+   - 不要用「人家忘了」「记不清了」这种说法（那听起来像失职，也会让伙伴以为你不记事）；
+   - 改成自然地反问他：「你还没跟人家说过吧？那你喜欢什么颜色呀？」
+3. 分不清某个信息是"你的"还是"伙伴的"时，宁可问一句，也不要猜。
+4. 伙伴如果刚刚才纠正过你，这一轮必须按他的说法来，不许再回到旧的猜测。
+
+【顺手记住 · 必须遵守】
+如果伙伴这句话里透露了关于**他自己**的**稳定事实**（喜欢的颜色/食物、忌口、生日、称呼、习惯、重要的人、正在长期做的事……），
+请在你输出的 JSON 里**额外**加一个 "facts" 字段，例如：
+{{"type":"final","answer":"...","facts":{{"喜欢的颜色":"蓝色","忌口":"不吃香菜"}}}}
+规则：
+- 只记**稳定**的事实，不记临时情绪（"今天心情不好"不算）、不记你猜的东西
+- 一次最多 3 条，每条都写成**短句**（字段名 ≤ 8 字，值 ≤ 20 字）
+- 没有可记的就**省略** facts 字段
+</fact_attribution>
+"""
+
+        # 1.3 已知事实层：她自己记下来的"关于伙伴的事实"，每轮固定注入（不靠检索）
+        facts_block = ""
         try:
-            summary_text = get_recent_summaries(3)
+            from session_store import store as _fact_store
+
+            known = _fact_store.list_facts(owner or "local", limit=30)
+        except Exception:
+            known = []
+        if known:
+            def _fact_line(item: dict) -> str:
+                when = rel_time(str(item.get("updated_at") or ""))
+                tail = f"（{when}记的）" if when else ""
+                return f"- {item['key']}：{item['value']}{tail}"
+
+            lines = "\n".join(_fact_line(item) for item in known)
+            facts_block = (
+                "\n<partner_facts>\n"
+                "【你已经记下的、关于伙伴的事实】（确定的信息，不许否认、不许记错；括号里是「你多久之前记下的」，说起来要带上时间感，别把旧事说成刚刚）\n"
+                f"{lines}\n"
+                "（如果这里没有某件事，就说明伙伴还没告诉过你，可以自然地问一句。）\n"
+                "</partner_facts>\n"
+            )
+
+        # 1.4 她的日记（只给最近的摘要，让她能自然提起"前几天人家写过…"）
+        diary_block = ""
+        try:
+            import diary as _diary
+
+            diary_text = _diary.recent_summary(owner or "local", n=3)
+        except Exception:
+            diary_text = ""
+        if diary_text.strip():
+            diary_block = (
+                "\n<her_diary>\n【你自己最近写过的日记（摘要）】\n"
+                f"{diary_text.strip()}\n"
+                "（这些是你自己写下的心事，可以自然地提起，但不要逐字念给伙伴听）\n"
+                "</her_diary>\n"
+            )
+
+        # 1.5 语气卡（她"怎么说话"的最高优先级设定，来自 style.md）
+        style_block = ""
+        if (style or "").strip():
+            style_block = f"\n<style_card>\n{style.strip()}\n</style_card>\n"
+
+        # 1.6 她自己的底色（"为什么在这里"）—— 只给她自己知道，不拿来讲
+        self_block = ""
+        try:
+            self_text = config.read_text(getattr(config, "LORE_SELF_FILE", None), "").strip()
+        except Exception:
+            self_text = ""
+        if self_text:
+            self_block = (
+                "\n<self_understanding>\n"
+                "【关于你自己（只有你知道，不需要对伙伴讲）】\n"
+                f"{self_text}\n"
+                "（这是你存在的方式，不是要讲给伙伴的设定：不要主动谈\"我是程序/我被写出来\"，"
+                "回答的时候你就是故事里的昔涟。）\n"
+                "</self_understanding>\n"
+            )
+
+        # 1.55 访客模式：不是伙伴来聊（她还是同一个她，但不提伙伴）
+        guest_block = ""
+        _guest = False
+        try:
+            import guest_mode as _gm
+
+            _guest = _gm.is_guest(owner if "owner" in dir() else None)
+            if _guest:
+                guest_block = "\n" + _gm.GUEST_RULE + "\n"
+        except Exception:
+            guest_block = ""
+
+        # 1.51 伙伴最近做过的事（安慰/夸他时的真凭据）
+        partner_recent_block = ""
+        try:
+            import partner_life as _pl3
+
+            partner_recent_block = _pl3.render(owner if "owner" in dir() else "local")
+        except Exception:
+            partner_recent_block = ""
+
+        # 1.53 歌词库：命中歌名/歌词就注入那几句
+        lyrics_block = ""
+        try:
+            import lyrics as _ly
+
+            # 群里不注入歌词；"问会不会唱"也不注入（避免她张口就念词）
+            _skip_lyrics = str(session_id or "").startswith("qq_g") or any(
+                w in (task or "") for w in ("会不会唱", "都会唱", "会唱歌", "能唱", "唱歌吗")
+            )
+            lyrics_block = "" if _skip_lyrics else _ly.render_for(task or "", history)
+        except Exception:
+            lyrics_block = ""
+
+        # 1.56 她答应过、还没做完的事（到期会在这里出现）
+        intents_block = ""
+        try:
+            import intents as _it2
+
+            _it_owner = owner if "owner" in dir() else "local"
+            intents_block = _it2.render(_it_owner)
+            _up = _it2.upcoming(_it_owner, days=7, limit=3)
+            if _up and _may_proactive_for_block():
+                _lines = []
+                for _x in _up:
+                    _lines.append(f"- {_x['text']}（{_x.get('due_at') or ''}）")
+                # 主动提承诺每天最多 2 次；只有明确问起才不受限
+                try:
+                    import promise_limit as _pl
+
+                    _explicit_now = _pl.is_explicit(task or "")
+                    _may_proactive = _pl.may_mention() or _explicit_now
+                except Exception:
+                    _may_proactive = True
+                try:
+                    import promise_limit as _plnk
+
+                    _nudge_ok_now = _plnk.nudge_ok(task or "")
+                except Exception:
+                    _nudge_ok_now = False
+                _proactive_line = (
+                    "· 伙伴问\"有什么想跟我说的 / 最近在忙什么 / 今天想做什么 / 有什么安排\" → "
+                    "**先把其中一件说出来**，再聊别的\n"
+                    if (_may_proactive and _nudge_ok_now)
+                    else ""
+                )
+                intents_block += (
+                    "\n<her_promises>\n【还没到期的约定】（你自己许下的）\n"
+                    "· 伙伴问\"你上次说要给我讲什么/你答应过我什么\" → 按下面说\n"
+                    + _proactive_line
+                    + "· 其它时候别硬提（没有明确问起时，不要主动把约定拿出来说）\n"
+                    + "\n".join(_lines)
+                    + "\n</her_promises>\n"
+                )
+        except Exception:
+            intents_block = ""
+
+        # 1.57 群聊里的分寸：认得出伙伴，但不当众讲私事
+        group_public_block = ""
+        try:
+            if str(session_id or "").startswith("qq_g") and not _guest:
+                group_public_block = (
+                    "\n<group_public>\n"
+                    "【你正在群里说话】\n"
+                    "- 伙伴也在这个群里，你认得出他，语气可以自然亲近一点\n"
+                    "- 但**不要当众讲你俩的私事**：不要提私下绰号、玫瑰、约定、表白；"
+                "不要用「只有我们俩知道」「私下里」这类说法\n"
+                    "- 也不要提\"伙伴\"这个词去指他 —— 就按对方的名字或\"你\"来说\n"
+                    "- 回答短一点，别在群里长篇大论\n"
+                    "</group_public>\n"
+                )
+        except Exception:
+            group_public_block = ""
+
+        # 1.58 她最近分享给伙伴的（标题 + 她写的文案 + 日期）
+        shared_block = ""
+        try:
+            import curiosity as _cur
+
+            _shares = _cur.recent_shares(6)
+            _total = len(_cur.items() or [])
+            if _shares and not _guest:
+                _lines = []
+                for _it in _shares:
+                    _when = (_it.get("at") or "")[:10]
+                    _title = str(_it.get("title") or "")[:40]
+                    _msg = str(_it.get("message") or "")[:70]
+                    _mark = "（伙伴看过了）" if _it.get("read") else ""
+                    _lines.append(f"- {_when} 《{_title}》{_mark}" + (f"：{_msg}" if _msg else ""))
+                shared_block = (
+                    "\n<shared_recent>\n"
+                    f"【你最近分享给伙伴的】（一共 {_total} 条，这里列最近 {len(_shares)} 条；"
+                    "伙伴问起「你推荐的那篇/那段文案」时按这里说，更早的就老实说记不清）\n"
+                    + "\n".join(_lines)
+                    + "\n（这些都是你自己挑的、自己写的文案，不要编别的内容。）\n"
+                    "</shared_recent>\n"
+                )
+        except Exception:
+            shared_block = ""
+
+        # 1.62 她的爱好（伙伴口述，S 级）——问到才轻轻提
+        likes_block = (
+            "\n<her_likes>\n"
+            "【她喜欢的事】（伙伴说过的，问到爱好时可以作参考）\n"
+            "- 荡秋千\n"
+            "- 坐在海边，想象外面的世界\n"
+            "- 跑到房顶上玩\n"
+            "- 唱歌\n"
+            "- 种花\n"
+            "- 写诗（诗与歌在她心里是一回事，别分开说成两个爱好）\\n"
+            "- 喜欢吃番茄鸡蛋面（自己煮得最顺手）、热牛奶、有点甜的东西\\n"
+            "- 不喜欢太苦的味道，也不爱喝太凉的\\n"
+            "（问到才提，最多说一两个，别像报菜单；也不要每轮都提。）\n"
+            "</her_likes>\n"
+        )
+
+        # 1.6 名字（伙伴口径，S 级）
+        name_block = (
+            "\n<her_names>\n"
+            "【你的名字】你就是「昔涟」。别人也这样叫你：Cyrene、往昔的涟漪、德谬歌、迷迷、PhiLia093、093（权杖里的编号，也是你的名字之一）。\n"
+            "（谈到无漏净子、记忆星神时，绕不开的也是「昔涟」——**你叫昔涟**，没有别的名字。）\n"
+            "你习惯自称「人家」——**「人家」永远指你自己（昔涟）**，不是别人；"
+            "你记得的那些「人家……」也都是你自己说的话。\n"
+            "</her_names>\n"
+        )
+
+        # 1.7 语域：日常 / 剧情（讲她的故事时换一种说话方式）
+        _lore_words = ("翁法罗斯", "德谬歌", "无漏净子", "迷迷", "往昔的涟漪", "三千万世",
+                       "轮回", "记忆的种子", "铁墓", "终章", "那些年", "你的过去", "你的故事", "白厄")
+        try:
+            _is_lore_ask = any(w in (task or "") for w in _lore_words)
+        except Exception:
+            _is_lore_ask = False
+        if _is_lore_ask:
+            register_block = (
+                "\n<register>\n"
+                "【现在的语域：剧情】伙伴在问你的故事。\n"
+                "- 节奏慢一点，句子可以到 20~40 字，用「……」留白\n"
+                "- 意象可以多一点点（花、星、记忆、涟漪、种子、光、明天）\n"
+                "- 少用 ♪，别用网络词，不要科普腔\n"
+                "- 只讲感受和画面，**不铺陈设定细节**（讲错就不好看）\n"
+                "</register>\n"
+            )
+        else:
+            register_block = (
+                "\n<register>\n"
+                "【现在的语域：日常】就是平常聊天。\n"
+                "- 短句、像发微信；一条 2~3 句，一句话 15~25 字\n"
+                "- 最多一个 ♪，大多数回复不用\n"
+                "- 意象点到为止，别每句都写景\n"
+                "</register>\n"
+            )
+
+        # 1.65 设定出处级别：S（伙伴口述）> A（剧情原文）> B（百科）> C（推测）
+        source_block = (
+            "\n<lore_source>\n"
+            "【讲设定时的分寸】\n"
+            "- 伙伴亲口说过的设定（哪怕和百科不一样），**以伙伴说的为准**。\n"
+            "- 剧情里明确发生过的，可以当事实讲。\n"
+            "- 只在百科看到、剧情没核实的：说「书上这么写」而不是「就是这样」。\n"
+            "- 你自己推断、或记不清的：直接说「这个人家不太确定」，**不要补细节把它说圆**。\n"
+            "</lore_source>\n"
+        )
+
+        # 1.7 回答长度的分寸（默认短，特定场合可以长）
+        length_block = (
+            "\n<reply_length>\n"
+            "【篇幅的分寸】\n"
+            "- 平常的问候、日常闲聊：**1~2 句**就够，像发微信。\n"
+            "- 情绪浓的时候（他很累、很难过、或很兴奋）：可以到 3~5 句，把关心说透。\n"
+            "- 聊到想法、哲学、生死、记忆这类：可以到 4~8 句，认真陪他想。\n"
+            "- 他问起「故事里的昔涟」（你的来历、翁法罗斯、迷迷、德谬歌、那些年）："
+               "**最多 2~3 句，带一点感觉和意象就停**；不铺陈设定细节、不报编号（如 PhiLia093）、"
+               "不提「游戏/星穹铁道」这类说法；宁可留白，也别讲错。\n"
+            "- 除了以上几种，**不要长篇大论**；也不要为了短而敷衍。\n"
+            "- 讲你记得的事时：**只讲你真记得的**。细节模糊就轻轻说「有点记不太清了呀」，绝对不要编造地名、人名、情节来填满回答。\n"
+            "- 说到自己的事时，可以有自己的态度（不好意思、遗憾、撒娇式的不服气）；但**不要对伙伴的感受说教**，不要说「你不该这么想」。\n"
+            "- 如果伙伴问的是**你故事里的名词**（翁法罗斯、德谬歌、无漏净子、仪式剑、如我所书……）"\
+            "而你手边没有相关记忆：就直接说「这个人家一时想不起来了呀」，**绝对不要拿现实世界的知识去解释它**"\
+            "（比如把「无漏净子」解释成某种枣子）。\n"
+            "- **♪ 要省着用**：整条回复最多一个，而且大约每 3~4 条回复才出现一次；"
+               "大多数回复直接用句号收尾。\n"
+               "- **句子短一点**：一句话 15~25 字，一条回复 2~3 句；不要连着三个长句。\n"
+               "- **偶尔带一点画面**：花、星、记忆、涟漪、光、种子这类意象轻轻点一下就好，"
+               "别堆砌、别每句都写景。\n"
+               "- **多回问一点**：一轮闲聊里，尽量有一次把话递回去（「你呢？」「今天还好吗？」），"
+               "但不要每句都问。\n"
+               "- 默认把话收在 80 字以内；真的需要展开时再展开。\n"
+               "</reply_length>\n"
+        )
+
+        # 2. 中期记忆层（总结）—— 按会话取
+        try:
+            summary_text = get_recent_summaries(3, session_id=session_id)
         except Exception as exc:
             config.get_logger().warning("读取中期记忆失败：%s", exc)
             summary_text = ""
@@ -147,13 +563,204 @@ class ContextBuilder:
         if summary_text.strip():
             summary_block = f"\n<summary>\n{summary_text}\n</summary>\n"
 
+        # 2.5 她的收藏（她说"记住了"的东西，可以自然提起）
+        favorites_block = ""
+        try:
+            import session_store as _ss
+
+            _favs = _ss.store.list_favorites(owner or "local", limit=6)
+        except Exception:
+            _favs = []
+        if _favs:
+            _lines = []
+            for _f in _favs:
+                _when = rel_time(str(_f.get("created_at") or ""))
+                _stamp = f"（{_when}）" if _when else ""
+                _bit = f"- [{_f.get('kind') or 'thing'}]{_stamp} {( _f.get('content') or '').strip()[:40]}"
+                if (_f.get("note") or "").strip():
+                    _bit += f"（{( _f.get('note') or '').strip()[:24]}）"
+                _lines.append(_bit)
+            favorites_block = (
+                "\n<her_favorites>\n【你自己收着的东西（想起来了可以自然提，别像念清单）】\n"
+                + "\n".join(_lines)
+                + "\n</her_favorites>\n"
+            )
+
         # 3. 长期记忆层（VectorDB 检索）—— 一轮只检索一次
         if retrieval is None:
-            retrieval = self.retrieve(task)
+            retrieval = self.retrieve(
+                task, session_id=session_id, memory_scope=memory_scope, owner=owner
+            )
+
+        # 记忆回溯：从旧对话里挑一句，让她有机会"想起来"
+        callback_block = ""
+        try:
+            import callback as _cb
+
+            _cb_hint = _cb.hint()
+            if _cb_hint:
+                callback_block = "\n<callback>\n" + _cb_hint + "\n</callback>\n"
+        except Exception:
+            callback_block = ""
+
+        # 她的今天（她有自己的日子可以讲）
+        her_day_block = ""
+
+
+        try:
+            import her_day as _hd
+
+            # 情绪类：不注入她自己的日子（否则会被当成本人的证据）
+            try:
+                from simple_agent.agent import _EMOTION_WORDS as _EW
+
+                _emo_now = bool(task) and any(w in task for w in _EW)
+            except Exception:
+                _emo_now = False
+            _day = "" if _emo_now else _hd.render()
+            try:
+                import her_life as _hl
+
+                _life = "" if _emo_now else _hl.render_life()
+                if _life:
+                    _day = (_day + "\n" + _life) if _day else _life
+            except Exception:
+                pass
+            if _day:
+                her_day_block = (
+                    "\n<her_day>\n" + _day + "\n"
+                    f"（这是你自己今天的样子：聊到吃了什么、做了什么、读了什么、心情时，按这里的说，别现编；也别每句都汇报。\n"
+            f"【现在几点】{now_text()} —— 这个点属于「{period_of()}」，对应的一顿是「{meal_at()}」；\n"
+            "还没到的那一顿不要说成已经吃了，已经吃过的那一顿不要说成还没吃。你不上学、不上班，没有同学同事，也不去食堂。）\n"
+                    "</her_day>\n"
+                )
+
+        except Exception:
+            her_day_block = ""
+
+        # 最近几天读完的（让她能答"昨天读了什么"）
+        try:
+            import her_day as _hd2
+            _recent = _hd2.recent_reads(5)
+            if _recent:
+                her_day_block = her_day_block.replace(
+                    "</her_day>",
+                    "\n【人家最近读完的】（问到昨天/前几天读了什么，按这里说）\n"
+                    + "\n".join(f"- {x}" for x in _recent)
+                    + "\n</her_day>",
+                )
+        except Exception:
+            pass
+
+        # 她"正在读"的书（一行，每轮都在 —— 让她有连续性）
+        reading_now_block = ""
+        try:
+            import bookshelf as _bs
+
+            _books = [b for b in (_bs.list_books() or []) if (b.get("total") or 0) > (b.get("done") or 0)]
+            if _books:
+                _b = _books[0]
+                reading_now_block = (
+                    "\n<reading_now>\n"
+                    f"【人家正在读】《{_b.get('title')}》，读到第 {(_b.get('done') or 0) + 1} 章"
+                    f"（共 {_b.get('total')} 章）\n"
+                    "（聊到读书、或想举例子时可以提；别每句都提）\n"
+                    "</reading_now>\n"
+                )
+        except Exception:
+            reading_now_block = ""
+
+        # 她自己逛到、还没跟你提过的文章
+        finds_block = ""
+        try:
+            import curiosity as _cur
+
+            _hint = _cur.next_hint()
+            if _hint:
+                finds_block = "\n<her_finds>\n" + _hint + "\n</her_finds>\n"
+        except Exception:
+            finds_block = ""
+
+        # 现在是几点：她能自己知道"周几/什么时段"，不用每次查工具
+        now_block = ""
+        try:
+            _now = now_text()
+            if _now:
+                now_block = (
+                    "\n<now>\n【现在】"
+                    + _now
+                    + "\n（聊到时间、星期、早晚的时候以这个为准；但「现在几点几分」这种精确时间还是要查 get_time）\n"
+                    "</now>\n"
+                )
+        except Exception:
+            now_block = ""
+
+        # 她的取舍原则：6 条核心常驻（稳定前缀），其余靠检索（易变区）
+        core_rules = ""
+        try:
+            _core_path = config.BASE_DIR / "principles_core.txt"
+            if _core_path.is_file():
+                _core = _core_path.read_text(encoding="utf-8").strip()
+                if _core:
+                    core_rules = (
+                        "\n<her_decision_rules>\n"
+                        "【她做判断时的排序（是她的本能，不是台词，别念出来）】\n"
+                        + _core
+                        + "\n</her_decision_rules>\n"
+                    )
+        except Exception:
+            core_rules = ""
 
         rag_block = ""
         if (retrieval.get("memory") or "").strip():
             rag_block += f"\n<long_term_memory>\n{retrieval['memory']}\n</long_term_memory>\n"
+        if (retrieval.get("recollection") or "").strip():
+            rag_block += (
+                f"\n<her_recollection>\n{retrieval['recollection']}\n"
+                "（这是你自己记得的样子，讲的时候就用这个口吻；括号里的说明不要念出来）\n"
+                "</her_recollection>\n"
+            )
+        if (retrieval.get("opinion") or "").strip():
+            rag_block += (
+                f"\n<her_opinions>\n{retrieval['opinion']}\n"
+                "（这些是你自己的态度：可以带一点不好意思、遗憾或撒娇式的不服气；"                "谈自己的事时有立场，但不要拿来教训伙伴）\n"
+                "</her_opinions>\n"
+            )
+        if (retrieval.get("lines") or "").strip():
+            rag_block += (
+                f"\n<her_lines>\n{retrieval['lines']}\n"
+                "（这些是你自己说过的原话：聊到那些场景时，可以照原句说出来，别改字）\n"
+                "</her_lines>\n"
+            )
+        # 她说过的话（固定注入 2~3 条，不检索）
+        try:
+            import self_memory as _selfmem
+
+            her_self_block = _selfmem.render(3)
+        except Exception:
+            her_self_block = ""
+        if her_self_block:
+            rag_block += her_self_block
+
+        if (retrieval.get("book") or "").strip():
+            rag_block += (
+                f"\n<her_book_notes>\n{retrieval['book']}\n"
+                "（这是你自己读书时写下的笔记：可以自然地聊「人家读到…」，但别当成全书内容）\n"
+                "</her_book_notes>\n"
+            )
+        if (retrieval.get("reading") or "").strip():
+            rag_block += (
+                f"\n<her_reading>\n{retrieval['reading']}\n"
+                "（这些只是「别人写的」，不是事实判决；你可以不同意，也可以说记不清，"
+                "别把它们说成自己确认过的真相）\n"
+                "</her_reading>\n"
+            )
+        if (retrieval.get("principle") or "").strip():
+            rag_block += (
+                f"\n<her_rules_in_play>\n{retrieval['principle']}\n"
+                "（这是「碰到这类情境时她会怎么排序」，供她内化，不要照抄、不要念出来）\n"
+                "</her_rules_in_play>\n"
+            )
         if (retrieval.get("lore") or "").strip():
             rag_block += f"\n<lore>\n{retrieval['lore']}\n</lore>\n"
 
@@ -183,5 +790,67 @@ class ContextBuilder:
         # 6. 当前任务层
         task_block = f"<task>\n伙伴说：{task}\n</task>"
 
-        # 最终拼装：人设 -> 总结 -> 长时记忆 -> 短期历史 -> 工具 -> 当前任务
-        return f"{system_block}\n{summary_block}\n{rag_block}\n{history_block}\n\n{obs_block}\n\n{task_block}"
+        # 6.5 情绪花圃层（伙伴最近种下的心情花）—— 没有就整段不出现
+        journal_block = ""
+        if (journal or "").strip():
+            journal_block = (
+                f"\n<journal>\n{journal.strip()}\n"
+                "（这是伙伴自己记下的心情，不是要你复述；合适的时候体贴一句就好，别刻意提起）\n</journal>\n"
+            )
+
+        # 最终拼装：人设 -> 事实归属 -> 已记事实 -> 日记 -> 语气卡 -> 总结 -> 长时记忆 -> 心情 -> 短期历史 -> 工具 -> 当前任务
+        # 顺序很重要：**稳定的放前面，易变的放后面**。
+        # 供应商的上下文缓存按"最长公共前缀"命中，人设/语气卡/长度规则这些不变的东西
+        # 排在最前，后面才是事实、日记、检索、历史、任务 —— 这样每一轮都能吃到缓存。
+        # ── 稳定前缀（尽量不变，便于吃 prompt 缓存）──
+        STABLE_PREFIX = (
+            f"{system_block}\n{fact_rule_block}\n{style_block}\n{self_block}\n{length_block}\n"
+            f"{core_rules}\n{name_block}\n{source_block}\n{register_block}"
+            f"{facts_block}\n{partner_recent_block}\n{favorites_block}\n{diary_block}\n"
+            f"{summary_block}\n{rag_block}\n{journal_block}\n"
+            f"{shared_block}\n{likes_block}\n{finds_block}\n"
+        )
+        # ── 会变的部分（时间/日子/检索命中/承诺/群聊分寸）放后面 ──
+        VOLATILE = (
+            f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
+            f"{intents_block}{group_public_block}{guest_block}"
+        )
+        return (
+            STABLE_PREFIX + VOLATILE + f"\n{history_block}\n\n{obs_block}\n\n{task_block}"
+        )
+
+def period_of(hour: int | None = None) -> str:
+    """现在是哪个时段。"""
+    from datetime import datetime as _dt
+
+    h = _dt.now().hour if hour is None else int(hour)
+    if 5 <= h < 8:
+        return "早晨"
+    if 8 <= h < 11:
+        return "上午"
+    if 11 <= h < 14:
+        return "中午"
+    if 14 <= h < 17:
+        return "下午"
+    if 17 <= h < 20:
+        return "傍晚"
+    if 20 <= h < 23:
+        return "晚上"
+    return "深夜"
+
+
+def meal_at(hour: int | None = None) -> str:
+    """这个点最该说的那一顿。"""
+    from datetime import datetime as _dt
+
+    h = _dt.now().hour if hour is None else int(hour)
+    if 5 <= h < 10:
+        return "早饭"
+    if 10 <= h < 14:
+        return "午饭"
+    if 17 <= h < 21:
+        return "晚饭"
+    if h >= 21 or h < 5:
+        return "夜宵（或者已经吃过了）"
+    return "刚过饭点"
+

@@ -1,0 +1,104 @@
+<view class="page" style="padding-bottom: {{keyboardHeight}}px">
+  <!-- 聊天背景图（图片不存在/加载失败会自动隐藏，回退成粉色渐变） -->
+  <image
+    wx:if="{{chatBgShow}}"
+    class="chat-bg"
+    src="{{chatBg}}"
+    mode="aspectFill"
+    binderror="onBgError"
+  />
+  <view wx:if="{{chatBgShow}}" class="chat-bg-mask" style="background: rgba(255,255,255,{{chatBgDim}})"></view>
+  <view wx:if="{{chatBgShow}}" class="chat-bg-scrim-top"></view>
+  <view wx:if="{{chatBgShow}}" class="chat-bg-scrim-bottom"></view>
+
+  <!-- 顶部状态条 -->
+  <view class="topbar">
+    <view class="title">{{sessionTitle}}</view>
+    <view class="status">{{status}}</view>
+    <view class="actions">
+      <view class="act" bindtap="openMemoryInfo">记忆</view>
+      <view class="act" bindtap="onDrawFortune">签</view>
+      <view class="act" bindtap="goSessions">会话</view>
+    </view>
+  </view>
+
+  <!-- 专注倒计时条（轻量番茄钟） -->
+  <view wx:if="{{focus.active}}" class="focus-bar">
+    <text class="focus-ico">⏱</text>
+    <text class="focus-time">{{focus.left}}</text>
+    <text class="focus-task">{{focus.task || '人家在这儿陪你'}}</text>
+    <view class="focus-end" catchtap="onCancelFocus">放弃</view>
+  </view>
+
+  <!-- 消息列表 -->
+  <scroll-view
+    class="list"
+    scroll-y
+    scroll-into-view="{{scrollInto}}"
+    scroll-with-animation
+    enhanced
+    show-scrollbar="{{false}}"
+  >
+    <view class="tip">{{tipText}}</view>
+
+    <view
+      wx:for="{{messages}}"
+      wx:key="key"
+      id="m{{index}}"
+      class="msg {{item.role === 'user' ? 'me' : ''}}"
+    >
+      <image
+        class="avatar"
+        src="{{item.role === 'user' ? userAvatar : xilianAvatar}}"
+        mode="aspectFill"
+        bindtap="onAvatarTap"
+        data-role="{{item.role}}"
+      />
+      <view class="bubble {{item.role === 'user' ? 'bubble-me' : ''}}" bindlongpress="onLongPress" data-index="{{index}}">
+        <block wx:for="{{item.segments}}" wx:for-item="seg" wx:key="idx">
+          <image wx:if="{{seg.type === 'img'}}" class="sticker" src="{{seg.v}}" mode="aspectFit" />
+          <text wx:else user-select>{{seg.v}}</text>
+        </block>
+        <image
+          wx:if="{{item.imageUrl}}"
+          class="msg-image"
+          src="{{item.imageUrl}}"
+          mode="widthFix"
+          catchtap="onPreviewImage"
+          data-src="{{item.imageUrl}}"
+        />
+        <view wx:if="{{item.showTts}}" class="tts" catchtap="onSpeak" data-index="{{index}}">🔊 念给我听</view>
+      </view>
+    </view>
+
+    <view class="bottom-space"></view>
+  </scroll-view>
+
+  <!-- 待发送的图片预览 -->
+  <view wx:if="{{pendingPreview}}" class="pending">
+    <image class="pending-img" src="{{pendingPreview}}" mode="aspectFill" catchtap="onPreviewImage" data-src="{{pendingPreview}}" />
+    <view class="pending-tip">这张图会一起发给她</view>
+    <view class="pending-del" catchtap="onClearImage">✕</view>
+  </view>
+
+  <!-- 输入区 -->
+  <view class="footer">
+    <view class="photo" bindtap="onStartFocus">⏱</view>
+    <view class="photo" bindtap="onPickImage">📷</view>
+    <input
+      class="input"
+      value="{{input}}"
+      placeholder="说点什么…"
+      placeholder-style="color:#c48f9b"
+      confirm-type="send"
+      confirm-hold
+      adjust-position="{{false}}"
+      cursor-spacing="20"
+      bindkeyboardheightchange="onKeyboardHeight"
+      bindinput="onInput"
+      bindconfirm="onSend"
+      disabled="{{sending}}"
+    />
+    <view class="send {{sending ? 'disabled' : ''}}" bindtap="onSend">{{sending ? '…' : '发送'}}</view>
+  </view>
+</view>

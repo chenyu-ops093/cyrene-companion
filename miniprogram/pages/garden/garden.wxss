@@ -1,0 +1,225 @@
+.page {
+  padding: 24rpx;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.panel {
+  background: rgba(255, 255, 255, 0.92);
+  border: 2rpx solid rgba(255, 156, 172, 0.45);
+  border-radius: 28rpx;
+  padding: 24rpx;
+  margin-bottom: 22rpx;
+  box-shadow: 0 10rpx 26rpx rgba(196, 92, 120, 0.12);
+}
+
+.panel-title {
+  font-size: 27rpx;
+  color: #d8465f;
+  font-weight: 600;
+  margin-bottom: 18rpx;
+}
+
+/* 今天那朵花 */
+.today {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+}
+
+.today-emoji {
+  font-size: 76rpx;
+  line-height: 1;
+}
+
+.today-info {
+  flex: 1;
+  overflow: hidden;
+}
+
+.today-name {
+  font-size: 32rpx;
+  color: #4a3b40;
+  font-weight: 600;
+}
+
+.today-meaning {
+  font-size: 23rpx;
+  color: #a98b93;
+  margin-top: 6rpx;
+}
+
+.today-change {
+  font-size: 23rpx;
+  color: #d8465f;
+  border: 1rpx solid rgba(255, 156, 172, 0.8);
+  border-radius: 999rpx;
+  padding: 8rpx 20rpx;
+  flex-shrink: 0;
+}
+
+.today-note {
+  margin-top: 14rpx;
+  font-size: 25rpx;
+  color: #7d5a62;
+}
+
+.today-reply {
+  margin-top: 16rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 18rpx;
+  background: rgba(255, 228, 235, 0.7);
+  font-size: 27rpx;
+  color: #6d4b52;
+  line-height: 1.7;
+}
+
+/* 六种花 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+}
+
+.chip {
+  width: calc(50% - 8rpx);
+  box-sizing: border-box;
+  padding: 20rpx 18rpx;
+  border-radius: 22rpx;
+  background: rgba(255, 245, 248, 0.95);
+  border: 2rpx solid rgba(255, 182, 193, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+}
+
+.chip-hover {
+  background: rgba(255, 228, 235, 0.95);
+}
+
+.chip-emoji {
+  font-size: 44rpx;
+  line-height: 1.1;
+}
+
+.chip-name {
+  font-size: 27rpx;
+  color: #4a3b40;
+  font-weight: 600;
+}
+
+.chip-meaning {
+  font-size: 21rpx;
+  color: #a98b93;
+}
+
+/* 花圃网格 */
+.grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+}
+
+.cell {
+  width: 86rpx;
+  padding: 10rpx 0;
+  border-radius: 16rpx;
+  background: rgba(255, 248, 250, 0.95);
+  border: 1rpx solid rgba(255, 182, 193, 0.5);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2rpx;
+}
+
+.cell-hover {
+  background: rgba(255, 228, 235, 0.95);
+}
+
+.cell-emoji {
+  font-size: 34rpx;
+  line-height: 1.1;
+}
+
+.cell-day {
+  font-size: 18rpx;
+  color: #b0949b;
+}
+
+.week {
+  margin-top: 16rpx;
+  font-size: 23rpx;
+  color: #7d5a62;
+}
+
+.empty {
+  font-size: 24rpx;
+  color: #b0949b;
+  padding: 12rpx 0;
+}
+
+/* 纪念日 */
+.ms {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 0;
+  border-bottom: 1rpx dashed rgba(255, 182, 193, 0.6);
+}
+
+.ms-left {
+  flex: 1;
+  overflow: hidden;
+}
+
+.ms-title {
+  font-size: 27rpx;
+  color: #4a3b40;
+  font-weight: 600;
+}
+
+.ms-auto {
+  margin-left: 10rpx;
+  font-size: 19rpx;
+  color: #fff;
+  background: #ffb6c1;
+  border-radius: 999rpx;
+  padding: 2rpx 10rpx;
+  font-weight: 400;
+}
+
+.ms-day {
+  font-size: 22rpx;
+  color: #a98b93;
+  margin-top: 4rpx;
+}
+
+.ms-repeat {
+  font-size: 21rpx;
+  color: #d8465f;
+  background: rgba(255, 228, 235, 0.9);
+  border-radius: 999rpx;
+  padding: 6rpx 16rpx;
+  flex-shrink: 0;
+}
+
+.add {
+  margin-top: 20rpx;
+  text-align: center;
+  font-size: 26rpx;
+  color: #fff;
+  background: linear-gradient(135deg, #ffb6c1, #ff9cac);
+  border-radius: 999rpx;
+  padding: 16rpx 0;
+  box-shadow: 0 8rpx 20rpx rgba(196, 92, 120, 0.28);
+}
+
+.hint {
+  margin-top: 12rpx;
+  text-align: center;
+  font-size: 20rpx;
+  color: #bfa3aa;
+}
+
+.bottom-space {
+  height: 40rpx;
+}
