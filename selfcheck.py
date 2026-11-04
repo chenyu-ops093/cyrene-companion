@@ -1339,17 +1339,22 @@ def _():
 @check("脚本: 语法可编译")
 def _():
     import py_compile
+    import os
 
-    for name in ["app.py", "config.py", "trace_log.py", "text_utils.py", "ui_styles.py", "st_compat.py",
-                 "session_store.py", "memory_rag.py", "summary_manager.py", "context_builder.py",
-                 "chat_service.py", "chat_cli.py", "tts.py", "selfcheck.py",
-                 "simple_agent/agent.py", "run_eval.py", "ingest_lore.py", "view_memory.py",
-                 "api/__init__.py", "api/settings.py", "api/auth.py", "api/schemas.py", "api/main.py",
-                 "api/webui.py", "api_selftest.py",
-                 "launcher/start_xilian.pyw", "launcher/stop_xilian.pyw", "launcher/restart_xilian.pyw",
-                 "launcher/start_api.pyw", "launcher/stop_api.pyw",
-                 "launcher/make_icon.py", "launcher/write_icon_resource.py"]:
-        py_compile.compile(str(config.BASE_DIR / name), doraise=True)
+    # 不再写死文件清单（写死了就会随文件搬家而过期）。
+    # 改成：递归编译仓库里所有 .py / .pyw，任一个语法错都算 FAIL。
+    base = str(config.BASE_DIR)
+    skip = {"__pycache__", ".git", "node_modules", "dist", "_backups",
+            "recover_210813", ".venv", "venv"}
+    targets = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for fn in filenames:
+            if fn.endswith((".py", ".pyw")):
+                targets.append(os.path.join(dirpath, fn))
+    assert len(targets) > 50, f"只找到 {len(targets)} 个脚本，路径可能不对"
+    for path in targets:
+        py_compile.compile(path, doraise=True)
 
 
 # ===================== 汇总 =====================
