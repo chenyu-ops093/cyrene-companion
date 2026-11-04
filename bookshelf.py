@@ -296,6 +296,24 @@ def _chapter_path(meta: dict, idx: int) -> Path | None:
     return None
 
 
+VIEW_PROMPT = """你在读《{book}》的「{chapter}」。下面是这一章的内容。
+
+请写下**你自己**读完这一章之后的想法，三条要求：
+1. 第一人称、口语、像在跟人说话，不要摘要腔（禁止用「本章」「书中」「作者认为」开头）
+2. 写你的判断、或你被打动的地方，60~120 字，两三句就够
+3. 不抄原句、不复述情节
+
+如果这一章里有**你还没想明白的地方**（一个说法、一个疑问、一件想不通的事），
+在最后另起一行写：想问：<一句话>
+没有就不用写，超过一行不算。
+
+只输出这段想法（和可能的一行「想问：」），不要标题、不要解释。
+
+正文：
+{text}
+"""
+
+
 NOTE_PROMPT = """你今晚在读《{book}》{chapter}。
 
 下面是这一章的内容（可能被截断）：
@@ -364,6 +382,92 @@ def read_chapter(book_id: str, idx: int | None = None, notify=None) -> dict:
     except Exception:
         pass
 
+
+    # ---- 她的看法：单独存一份（xilian_book_view），不进人设 ----
+    try:
+        _view = ""
+        if not (chapter.get("view") or "").strip():
+            _view = plain_completion(
+                VIEW_PROMPT.format(
+                    book=meta.get("title"), chapter=chapter.get("title"), text=text
+                ),
+                temperature=0.6,
+                max_tokens=320,
+            ).strip()
+            # 顺手记下她没想明白的地方（她自己攒的疑问）
+            try:
+                _q = ""
+                for _line in _view.splitlines():
+                    _s = _line.strip()
+                    if _s.startswith("想问：") or _s.startswith("想问:"):
+                        _q = _s.split("：", 1)[-1].split(":", 1)[-1].strip()
+                        break
+                if _q:
+                    import her_wants as _hwb
+
+                    _hwb.add(
+                        _q[:60],
+                        f"读《{meta.get('title')}》{chapter.get('title')}时",
+                        "没想明白",
+                    )
+                    _view = "\n".join(
+                        x for x in _view.splitlines() if not x.strip().startswith("想问")
+                    ).strip()
+            except Exception:
+                pass
+
+            # 质量闸：摘要腔/第三人称开头 → 重写一次
+            _bad_starts = ("本章", "书中", "作者", "这个故事", "这一章", "本文")
+            if _view and _view.startswith(_bad_starts):
+                _view = plain_completion(
+                    VIEW_PROMPT.format(
+                        book=meta.get("title"), chapter=chapter.get("title"), text=text
+                    )
+                    + "\n\n提醒：上一版写成了摘要。这次只用「人家/我」讲你自己的感受，"
+                    "开头不要出现「本章/书中/作者」。",
+                    temperature=0.65,
+                    max_tokens=320,
+                ).strip()
+            if _view:
+                chapter["view"] = _view
+                try:
+                    import book_ask as _baq
+
+                    _baq.queue(str(meta.get("title") or ""), str(chapter.get("title") or ""), _view)
+                except Exception:
+                    pass
+                chapter["view_at"] = time.strftime("%Y-%m-%d %H:%M")
+                try:
+                    import chromadb
+
+                    from zh_embedding import ZhEmbeddingFunction
+
+                    _client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+                    _col = _client.get_or_create_collection(
+                        "xilian_book_view", embedding_function=ZhEmbeddingFunction()
+                    )
+                    _id = f"bv_{book_id}_{int(idx):03d}"
+                    _doc = (
+                        f"《{meta.get('title')}》{chapter.get('title')}"
+                        f"（她自己的看法）\n{_view}"
+                    )
+                    _col.upsert(
+                        ids=[_id],
+                        documents=[_doc],
+                        metadatas=[
+                            {
+                                "book": str(meta.get("title"))[:60],
+                                "chapter": str(chapter.get("title"))[:40],
+                                "idx": int(idx),
+                                "day": date.today().isoformat(),
+                                "source": "chapter_view",
+                            }
+                        ],
+                    )
+                except Exception:
+                    pass
+    except Exception:
+        _view = ""
     chapter["read"] = True
     chapter["read_at"] = time.strftime("%Y-%m-%d %H:%M")
     chapter["note"] = note

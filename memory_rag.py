@@ -36,6 +36,14 @@ except Exception:  # pragma: no cover
 MEMORY_HEADER = "\n【与伙伴的记忆碎片】（括号是多久以前的事，说起来要带上时间感）\n"
 LORE_HEADER = "\n【关于昔涟的回忆与故事设定】\n"
 RECOLLECTION_HEADER = "\n【她自己记得的样子（第一人称，用这个口吻讲）】\n"
+BOOK_VIEW_WORDS = (
+    "书", "读", "章", "作者", "观点", "故事", "小说", "小王子", "苏菲",
+    "情节", "结局", "角色", "主角", "书里", "这本", "那句", "讲的",
+)
+
+
+BOOK_VIEW_HEADER = "\\n【你自己读完之后写下的看法】（这些是你自己的判断，不是书里的原话）\\n"
+
 OPINION_HEADER = "\n【她对某些事的态度（说自己的看法时用）】\n"
 LINES_HEADER = "\n【她自己说过的原话（需要时可以照原句说）】\n"
 PRINCIPLE_HEADER = "【她的判断方式（相关时参照，不是台词）】"
@@ -203,6 +211,9 @@ class MemoryRAG:
                 )
                 self.book_collection = self.client.get_or_create_collection(
                     name="xilian_book_notes", embedding_function=_ef
+                )
+                self.book_view_collection = self.client.get_or_create_collection(
+                    name="xilian_book_view", embedding_function=_ef
                 )
                 self.error = None
                 return
@@ -413,6 +424,7 @@ class MemoryRAG:
         n_principle: int = 2,
         n_reading: int = 2,
         n_book: int = 2,
+        n_book_view: int = 2,
         session_id: str | None = None,
         owner: str | None = None,
     ) -> dict:
@@ -429,6 +441,7 @@ class MemoryRAG:
         principle_docs: list[str] = []
         reading_docs: list[str] = []
         book_docs: list[str] = []
+        book_view_docs: list[str] = []
 
         conditions: list[dict] = []
         if session_id:
@@ -501,6 +514,23 @@ class MemoryRAG:
             except Exception:
                 book_docs = []
 
+        # 她自己的读书结论（只有聊到书/读/观点时才捞，别的时候不打扰）
+        if n_book_view and n_book_view > 0 and BOOK_VIEW_WORDS and any(
+            w in (query or "") for w in BOOK_VIEW_WORDS
+        ):
+            try:
+                if self._count(self.book_view_collection) > 0:
+                    book_view_docs = self._query(
+                        self.book_view_collection,
+                        lore_query,
+                        n_book_view,
+                        gate=None,
+                        max_distance=1.18,
+                        strict=False,
+                    )
+            except Exception:
+                book_view_docs = []
+
         # 她读过的（网络内容只以"她的笔记"形式存在）
         if n_reading and n_reading > 0:
             try:
@@ -544,6 +574,7 @@ class MemoryRAG:
             "reading": self._format(READING_HEADER, reading_docs),
             "reading_hits": len(reading_docs),
             "book": self._format(BOOK_HEADER, book_docs),
+            "book_view": "\n".join(book_view_docs),
             "book_hits": len(book_docs),
             "memory_hits": len(memory_docs),
             "lore_hits": len(lore_docs),

@@ -21,6 +21,10 @@
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("XILIAN_CHEAP", "1")  # 测试用：不润色、不思考门
+
 import sys
 import time
 from pathlib import Path
@@ -54,10 +58,11 @@ class State:
         self.history: list[dict] = []
         self.group = False
         self.use_history = True
-        self.owner = "local"
+        self.owner = "test:qa"
         self.sid = "debug-session"
         self.guest = False
         self.show_trace = False
+        self.tag = time.strftime("%H%M%S") + f"-{os.getpid() % 1000:03d}"
         self.last_trace: list[dict] = []
 
     def apply(self) -> None:
@@ -65,11 +70,12 @@ class State:
             self.sid = GROUP_SID
             self.owner = "qq:debug"
         elif self.guest:
+            # 每次启动一个新的访客身份：计数/记忆不会跨调试累积
             self.sid = "debug-guest"
-            self.owner = "qq:guest-debug"
+            self.owner = f"qq:guest-debug-{self.tag}"
         else:
             self.sid = "debug-session"
-            self.owner = "local"
+            self.owner = "test:qa"
 
 
 def stage_summary(trace: list[dict]) -> str:
@@ -176,7 +182,7 @@ def main() -> int:
 
     print("=" * 56)
     print("  昔涟 · 调试入口（不写数据库，随时退出）")
-    print("  /new 清空  /group 群聊  /guest 访客  /local 私聊  /nohist 关上下文")
+    print("  /new 清空  /group 群聊  /guest 访客  /local 私聊  /nohist 关上下文  /reset 清越界计数")
     print("  /trace 开关 trace 输出  /show 再看一遍上轮 trace  /q 退出")
     print("=" * 56)
     while True:
@@ -216,6 +222,15 @@ def main() -> int:
             continue
         if line == "/show":
             print_trace(st.last_trace)
+            continue
+        if line == "/reset":
+            try:
+                import boundary as _bb
+
+                _bb.reset_count(st.owner)
+                print(f"  （{st.owner} 的越界计数已清零）")
+            except Exception as _e:
+                print(f"  清零失败：{_e}")
             continue
         if line == "/nohist":
             st.use_history = not st.use_history

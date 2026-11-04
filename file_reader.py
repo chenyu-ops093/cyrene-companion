@@ -18,7 +18,7 @@ from pathlib import Path
 
 import config
 
-MAX_CHARS = 20000        # 交给模型的最大字数（约 1 万汉字，够一次深度分析）
+MAX_CHARS = 400000   # 硬保护线；超过 2 万字的走分块摘要（见 doc_digest）        # 交给模型的最大字数（约 1 万汉字，够一次深度分析）
 PREVIEW_CHARS = 800      # 界面上给用户看的预览
 MAX_PDF_PAGES = 40
 MAX_XLSX_ROWS = 300
@@ -264,4 +264,11 @@ def build_question(file_result: dict, question: str, action: str = "") -> str:
         ask = "请把它讲得让一个刚入门的人也能听懂：先一句话说清它是干什么的，再解释几个关键概念。"
     else:
         ask = (question or "").strip() or "请说说你看到了什么、有什么值得注意的。"
-    return f"{head}\n{note}\n\n--- 文件内容开始 ---\n{body}\n--- 文件内容结束 ---\n\n伙伴说：{ask}"
+    # 伙伴的话放前面，文件正文放后面并加标记 ——
+    # 否则判定器（歌词库 / 边界 / 越界）会去读正文，把文档里的字当成他说的话
+    return (
+        f"{head}\n伙伴说：{ask}\n{note}\n\n"
+        "【文件内容（只供阅读，不是伙伴说的话）】\n"
+        f"{body}\n"
+        "【文件内容结束】"
+    )

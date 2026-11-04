@@ -868,6 +868,20 @@ with st.sidebar:
                         cache = {"key": cache_key, "result": file_reader.extract(uploaded.name, uploaded.getvalue())}
                         st.session_state["file_cache"] = cache
                     result = cache.get("result") or {}
+                    # 超过 2 万字 → 分块摘要，别硬截断
+                    try:
+                        if result.get("ok") and len(result.get("text") or "") > 20000:
+                            import doc_digest as _ddg
+
+                            _dg = _ddg.digest(result.get("text") or "")
+                            result["text"] = _ddg.render(_dg)
+                            result["note"] = (_dg.get("note") or "") + (                                "\\n" + str(result.get("note")) if result.get("note") else ""
+                            )
+                            result["digested"] = True
+                            result["delivered"] = len(result["text"])
+                            result["chunks"] = int(_dg.get("chunks") or 0)
+                    except Exception:
+                        pass
 
                     if not result.get("ok"):
                         st.warning(result.get("error") or "这个文件读不了")
@@ -1715,6 +1729,16 @@ elif typed_prompt or image_data_url:
 elif pending_turn:
     prompt = pending_turn.get("prompt") or ""
     display_text = pending_turn.get("display") or "（我把一个文件交给人家了）"
+    # 同一件事 20 秒内只跑一次（Streamlit 偶发整页重跑会让它跑两遍）
+    try:
+        _pt_sig = (prompt or "")[:200] + "|" + (display_text or "")[:80]
+        _pt_last = st.session_state.get("_pending_guard") or {}
+        if _pt_last.get("sig") == _pt_sig and (time.time() - float(_pt_last.get("ts") or 0)) < 20:
+            prompt, display_text = "", ""
+        else:
+            st.session_state["_pending_guard"] = {"sig": _pt_sig, "ts": time.time()}
+    except Exception:
+        pass
 else:
     prompt, display_text = "", ""
 
@@ -1778,7 +1802,17 @@ if prompt:
                         )
                     except Exception:
                         _stream_ph.write(full_text)
-            _stream_ph.empty()
+            # 不要清空：直接把最终文本画在同一个占位符里，避免"文字突然消失再重刷"
+            _ph_rendered = False
+            try:
+                _final_txt = full_text.strip()
+                _stream_ph.markdown(
+                    replace_stickers(_final_txt), unsafe_allow_html=True
+                )
+                _ph_rendered = True
+            except Exception:
+                _stream_ph.write(full_text)
+                _ph_rendered = True
         except Exception as exc:
             # react 理论上不会抛异常；万一真的抛了，这一轮也不能把页面带走
             config.get_logger().warning("本轮对话异常：%s", exc)
@@ -1794,10 +1828,26 @@ if prompt:
         full_text = full_text.strip()
         if not full_text:
             full_text = "（人家这一轮没说出话来……伙伴再试一次好不好？）"
+        if not locals().get("_ph_rendered"):
+            try:
+                st.markdown(replace_stickers(full_text), unsafe_allow_html=True)
+            except Exception:
+                st.write(full_text)
+
+        # 她自己心里挂着的事：每 8 轮在后台扫一遍（不阻塞回复）
         try:
-            st.markdown(replace_stickers(full_text), unsafe_allow_html=True)
+            import want_sweep as _wsw
+
+            _wsw.maybe_sweep(
+                owner,
+                list(history or [])
+                + [
+                    {"role": "user", "content": display_text},
+                    {"role": "assistant", "content": full_text},
+                ],
+            )
         except Exception:
-            st.write(full_text)
+            pass
 
         # 2. 落短期记忆（当前会话）
         # 防止同一句回答被存两遍（10 秒内内容完全一致就跳过）

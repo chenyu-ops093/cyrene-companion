@@ -135,6 +135,22 @@ def add(text: str, due: str | None = None, owner: str = "local", source: str = "
                 return None
     except Exception:
         pass
+    # 同一主题最近 7 天已经收掉过 → 不再重复立（防止"她说→记账→再提"的自循环）
+    try:
+        import promise_cleanup as _pc
+
+        if _pc.closed_recently(text, owner, days=7):
+            return None
+    except Exception:
+        pass
+    # 意图键去重：换了说法但其实是同一件事，也只留一条
+    try:
+        import promise_dedupe as _pd
+
+        if _pd.already_exists(text, owner):
+            return None
+    except Exception:
+        pass
     due_at = due or parse_due(text)
     try:
         con = _conn()

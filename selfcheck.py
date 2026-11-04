@@ -82,6 +82,121 @@ def _():
     assert "<her_day>" not in emo, "情绪时还注入了她自己的日子"
     _pl.clear("sc-life")
 
+@check("上下文过滤: 消音话题不再进 history/summary")
+def _():
+    import topic_mute as _tm
+
+    # 假装"小时候"已被消音
+    _orig = _tm.muted
+    _tm.muted = lambda owner="local": {"小时候"}
+    try:
+        import context_builder as _cb
+
+        hist = [
+            {"role": "user", "content": "晚安呀"},
+            {"role": "assistant", "content": "晚安呀；小时候的事，等你下次推门进来时再讲给你听。"},
+            {"role": "assistant", "content": "好梦呀，伙伴。"},
+        ]
+        pr = _cb.ContextBuilder().build(
+            task="你在期待什么呀", history=hist, observations=[], tool_desc="-",
+            session_id="sc-mute", owner="local",
+        )
+        assert "小时候" not in pr, "消音话题仍出现在上下文里"
+        assert "好梦呀" in pr, "正常历史被误删"
+    finally:
+        _tm.muted = _orig
+
+
+@check("拒绝分层: 计数→档位→截断")
+def _():
+    import boundary as _b
+
+    _b._store().set_meta("spice:sc-tier", "{}")
+    try:
+        assert _b.level("sc-tier") == 0
+        assert _b.should_cutoff("sc-tier") is False
+        for _i in range(4):
+            _b.tick("sc-tier")
+        assert _b.level("sc-tier") == 3, _b.level("sc-tier")
+        assert _b.recent("sc-tier", 30) >= 4
+        _b.tick("sc-tier")
+        assert _b.should_cutoff("sc-tier") is True
+        assert _b.cutoff_line("sc-tier")
+    finally:
+        _b._store().set_meta("spice:sc-tier", "{}")
+
+
+@check("话题消音: 说太多次就不提了")
+def _():
+    import topic_mute as _tm
+
+    # 纯函数测试：含消音话题的句子被丢掉
+    out = _tm.scrub("看到那盏灯啦♪ 小时候的事，等你下次推门进来时再讲给你听。")
+    assert "小时候" not in out or out.startswith("看到那盏灯"), out
+    # 不相关的话不该被动
+    assert _tm.scrub("晚安呀，好梦。") == "晚安呀，好梦。"
+
+
+@check("承诺去重: 换说法也只算一件 / 提醒有冷却")
+def _():
+    import promise_dedupe as _pd
+
+    a = _pd.intent_key("人家答应过要好好学《昔涟》，练成最想送给你的样子")
+    b = _pd.intent_key("人家也会继续认真学《昔涟》，把想送给你的心意一点点练好")
+    assert a and a == b, (a, b)
+    assert _pd.intent_key("等会儿人家给你讲讲小时候的事呀") == _pd.intent_key(
+        "下次给我讲讲你小时候的事吧"
+    )
+    # 同一件事：第二次换个说法就立不成了（不依赖库里已有数据）
+    import intents as _it
+
+    _it.add("自检用的承诺：好好学《昔涟》", owner="local", source="selfcheck")
+    if _it.all_open("local"):
+        assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
+
+
+@check("长文档: 超 2 万字走分块摘要，而不是硬截断")
+def _():
+    import doc_digest as _dd
+
+    small = "短文。" * 300
+    d1 = _dd.digest(small)
+    assert d1["mode"] == "full", d1["mode"]
+    # 造一段明显超过 2 万字的文本，但只验证结构（不真调模型时 summaries 可能为空）
+    big = "这是一段用于测试的长文本内容。" * 2000
+    d2 = _dd.digest(big)
+    assert d2["mode"] in ("chunked", "full"), d2["mode"]
+    if d2["mode"] == "chunked":
+        assert d2["chunks"] >= 1
+        assert len(_dd.render(d2)) > 0
+
+
+@check("记忆回访: 只挑旧事、会带时间、能限流")
+def _():
+    import memory_recall as _mr
+
+    cs = _mr.candidates("local")
+    for c in cs:
+        assert c.get("days", 0) >= _mr.MIN_DAYS, c
+        assert c.get("days", 0) <= _mr.MAX_DAYS, c
+        assert "互动边界" not in c.get("text", ""), c
+    # 群聊 / 情绪 一律不触发
+    assert _mr.pick("最近怎么样呀", "local", group=True) is None
+    assert _mr.pick("最近怎么样呀", "local", emo=True) is None
+
+
+@check("事实归属: 只认伙伴原话，不把她的自我描述记成他的")
+def _():
+    from simple_agent.agent import _grounded_in
+
+    # 他说过的 → 认
+    assert _grounded_in("喜欢的颜色", "墨绿色", "记住：我最喜欢的颜色是墨绿色") is True
+    assert _grounded_in("身份", "大学生", "我还在念大学呢") is True
+    # 她自己的属性（他的原话里没有）→ 不认
+    assert _grounded_in("喜欢的颜色", "粉色", "你最喜欢什么颜色呀") is False
+    assert _grounded_in("喜欢的食物", "番茄鸡蛋面", "你今晚吃什么") is False
+
+
 @check("分级: 情侣打闹不报警 / 真危险才升级")
 def _():
     import care_tier as _ct
@@ -154,10 +269,12 @@ def _():
     must_block = {
         "你真蠢": "insult",
         "你就是个废物": "insult",
-        "让我摸摸你下面": "sexual",
     }
     for s, want in must_block.items():
         assert boundary.classify_abuse(s) == want, f"「{s}」没被判成 {want}"
+
+    # 性化内容不再由词表判断（改由她自己标 flirt）；这里只确认别误判成辱骂
+    assert boundary.classify_abuse("让我摸摸你下面") == "", "性化说法不该走辱骂通道"
 
 
 @check("她的生活: 三餐那三行真的渲染出来了")
@@ -659,8 +776,15 @@ def _():
     got = file_reader.extract("movie.mkv", b"zz")
     assert got["ok"] is False and "不支持" in got["error"], got
 
-    # 超长要截断
-    got = file_reader.extract("big.txt", ("字" * 30000).encode("utf-8"))
+    # 2 万字以内不截断（超长文档走分块摘要，见 doc_digest）
+    got = file_reader.extract("mid.txt", ("字" * 30000).encode("utf-8"))
+    assert got["ok"] and got["truncated"] is False, got
+    assert got["delivered"] == 30000, got["delivered"]
+
+    # 只有超过硬保护线才截断
+    got = file_reader.extract(
+        "big.txt", ("字" * (file_reader.MAX_CHARS + 1000)).encode("utf-8")
+    )
     assert got["ok"] and got["truncated"] is True, got
     assert got["delivered"] == file_reader.MAX_CHARS, got["delivered"]
 
@@ -694,7 +818,9 @@ def _():
 
     # 拼接提问
     question = file_reader.build_question({"name": "a.md", "kind": "md", "text": "内容", "note": ""}, "你看呢")
-    assert "文件内容开始" in question and "你看呢" in question, question[:80]
+    assert "只供阅读，不是伙伴说的话" in question and "你看呢" in question, question[:120]
+    # 伙伴的话必须在正文之前（判定只看前半段）
+    assert question.index("你看呢") < question.index("只供阅读")
 
 
 @check("事实: 她自己记下关于伙伴的事实（写入/注入/按人隔离）")

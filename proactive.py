@@ -127,7 +127,9 @@ _SCENES = {
 }
 
 
-def _task_for(reason: str, now: datetime, detail: dict | None = None) -> str:
+def _task_for(
+    reason: str, now: datetime, detail: dict | None = None, want: dict | None = None
+) -> str:
     if reason == "milestone" and detail:
         title = detail.get("title") or "这一天"
         days = int(detail.get("days") or 0)
@@ -140,9 +142,29 @@ def _task_for(reason: str, now: datetime, detail: dict | None = None) -> str:
         )
 
     scene = _SCENES.get(reason, "现在是{clock}。").format(clock=now.strftime("%H:%M"))
+
+    # 她心里挂着的一件事：挑"最久没提过"的那件，别老说同一件
+    _want_line = ""
+    try:
+        import her_wants as _hwp
+
+        _w = want or _hwp.pick_for_proactive()
+        if _w:
+            _why = _w.get("why") or ""
+            _want_line = (
+                "\n【你心里挂着的一件事】"
+                + str(_w.get("text"))
+                + (f"（{_why}）" if _why else "")
+                + "\n如果这句消息里合适，可以顺口提一句（一句话，别展开、别解释）；"
+                "不合适就只关心他，不必硬塞。同一件事不要连着提。"
+            )
+    except Exception:
+        _want_line = ""
+
     return (
         "【这条不是回复伙伴，而是你自己想主动给他留的一句话】\n"
         + scene
+        + _want_line
         + "\n请以昔涟的口吻，给他留一条短消息：一到两句，温柔、具体、有画面感；"
         "可以关心他此刻的状态（吃饭、睡觉、累不累），但不要追问太多、不要说教、"
         "不要提「留言」「主动」「定时」这类词，也不要问他为什么不理你。"
@@ -176,8 +198,15 @@ def send(owner: str, reason: str, now: datetime | None = None, detail: dict | No
     turn_id = trace_log.new_turn_id()
     try:
         session_id = _pick_session(owner)
+        _want = None
+        try:
+            import her_wants as _hw2
+
+            _want = _hw2.pick_for_proactive()
+        except Exception:
+            _want = None
         result = react(
-            _task_for(reason, now, detail),
+            _task_for(reason, now, detail, _want),
             session_id=session_id,
             memory_scope=config.MEMORY_SCOPE_SHARED,
             owner=owner,
@@ -192,6 +221,14 @@ def send(owner: str, reason: str, now: datetime | None = None, detail: dict | No
             session_id, "assistant", text, turn_id=turn_id, created_at=created_at
         )
         store.set_meta(f"proactive_last:{owner}", now.isoformat())
+        # 这次真提到了她挂念的那件事 → 记一笔，隔几天才会再提
+        try:
+            if _want and _want.get("id") and str(_want.get("text")) in text:
+                import her_wants as _hw3
+
+                _hw3.mark_mentioned(_want["id"])
+        except Exception:
+            pass
         trace_log.log_event(
             {"event": "proactive_sent", "reason": reason, "owner": owner, "session_id": session_id},
             turn_id=turn_id,

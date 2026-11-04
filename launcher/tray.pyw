@@ -264,8 +264,20 @@ def main() -> int:
                     continue
         return Image.new("RGBA", (64, 64), (255, 182, 193, 255))
 
+    def _icon_watch() -> None:
+        """给 Edge 应用窗口补上她的图标（Edge 会把它重置回自己的）。"""
+        try:
+            import window_icon
+
+            window_icon.watch(interval=4.0, rounds=120)
+        except Exception:
+            pass
+
     def on_open(icon, item) -> None:
         threading.Thread(target=open_window, daemon=True).start()
+        if not getattr(on_open, "_icon_started", False):
+            on_open._icon_started = True  # type: ignore[attr-defined]
+            threading.Thread(target=_icon_watch, daemon=True).start()
 
     def on_restart(icon, item) -> None:
         def work() -> None:
@@ -439,9 +451,8 @@ def main() -> int:
                     cwd=str(BASE_DIR),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    stdin=subprocess.DEVNULL,
                     close_fds=True,
-                    **_quiet(),
+                    **_quiet(),  # 注意：_quiet() 已经带了 stdin=DEVNULL
                 )
             except Exception as exc:
                 log(f"QQ 桥拉起失败：{exc}")

@@ -8,6 +8,11 @@
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("XILIAN_CHEAP", "1")
+os.environ.setdefault("XILIAN_NO_WRITE", "1")  # 测试不写她的记忆  # 测试用：不润色、不思考门
+
 import sys
 import time
 
@@ -48,7 +53,7 @@ def main() -> int:
     bad_total = 0
     for text, tag in CASES:
         t0 = time.time()
-        r = react(text, history=[], session_id="greet-check", owner="local")
+        r = react(text, history=[], session_id="greet-check", owner="test:qa")
         out = "".join(str(x) for x in r["answer_stream"]).strip()
         problems = check(text, tag, out)
         bad_total += 1 if problems else 0

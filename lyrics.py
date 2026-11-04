@@ -130,6 +130,15 @@ def excerpt(key: str, start: int = 0, n: int = 8, lang: str = "zh") -> list[str]
 def render_for(task: str, history: list | None = None) -> str:
     """给 prompt：命中歌词时注入那几句（当前句没命中就翻最近的对话）。"""
     t = task or ""
+    # 双保险：上传文件的正文、群聊上下文都不算"他在唱/在点歌"
+    for _mk in (
+        "【文件内容（只供阅读，不是伙伴说的话）】",
+        "【文件内容开始】",
+        "【群里最近的消息（只供参考，不要直接复述）】",
+    ):
+        if _mk in t:
+            t = t.split(_mk)[0].strip()
+            break
     key = find_by_name(t)
     start, lang = 0, "zh"
     hit = find_by_line(t)
@@ -342,3 +351,20 @@ def _too_soon(owner: str, song: str, window: float = 600.0) -> bool:
     _RECENT_SUNG[key] = now
     return False
 
+
+
+def all_lines_text() -> str:
+    """库里所有歌词行拼成一整段（用于核对引用有没有改字）。"""
+    try:
+        idx = _index() or {}
+        songs = idx.get("songs") or {}
+        parts: list[str] = []
+        for key, meta in songs.items():
+            for lang in (meta.get("langs") or ["zh"]):
+                try:
+                    parts.extend(_lines(key, lang))
+                except Exception:
+                    continue
+        return "\\n".join(parts)
+    except Exception:
+        return ""

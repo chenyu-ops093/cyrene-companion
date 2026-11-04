@@ -13,6 +13,11 @@
 
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("XILIAN_CHEAP", "1")
+os.environ.setdefault("XILIAN_NO_WRITE", "1")  # 测试不写她的记忆  # 测试用：不润色、不思考门
+
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
