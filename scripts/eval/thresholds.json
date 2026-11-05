@@ -1,0 +1,23 @@
+{
+  "_说明": "check.py --eval 用这些线判她有没有跑偏。数值是按 2026-11 的实测成绩定的，比当时低一点，留出正常波动空间。",
+  "_实测参考": {
+    "principles.judge_rate": 100.0,
+    "lore.命中率": "95.0%",
+    "lore.编造": 0,
+    "lore.闲聊泄漏": 0,
+    "run_eval.crashed": 0
+  },
+  "principles": {
+    "judge_rate_min": 90.0,
+    "keyword_rate_min": 70.0
+  },
+  "lore": {
+    "命中率_min": 80.0,
+    "编造_max": 1,
+    "闲聊泄漏_max": 1
+  },
+  "run_eval": {
+    "crashed_max": 0,
+    "completed_ratio_min": 0.95
+  }
+}

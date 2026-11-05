@@ -1,7 +1,16 @@
+"""天气接口连通性测试（会联网）。
+
+没配 QWEATHER_API_KEY 就自动跳过——所以它进 CI 也不会红。
+
+    python -m unittest tests.test_weather -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
 
 # ===== 目录调整补丁（2026-11 整理）：本文件原在项目根，现移入子目录 =====
-# 作用：找到项目根（有 config.py 的那一层），保证 import 本地模块、以及所有
-# "相对项目根"的路径照样能用。跟本文件在几层目录里无关——别再改成写死的 parents[N]。
 import sys as _sys, pathlib as _pathlib
 _p = _pathlib.Path(__file__).resolve().parent
 while _p != _p.parent and not (_p / "config.py").exists():
@@ -11,54 +20,48 @@ if str(_ROOT) not in _sys.path:
     _sys.path.insert(0, str(_ROOT))
 del _sys, _pathlib, _p
 # ===== 补丁结束 =====
-import os
-import requests
-from dotenv import load_dotenv
-
-# 加载 .env 里的 API Key
-load_dotenv()
-api_key = os.getenv("QWEATHER_API_KEY")
-# 你提供的专属 API Host
-api_host = "https://kx3aatg55n.re.qweatherapi.com"
-
-if not api_key:
-    print("❌ 错误：在 .env 文件中没有找到 QWEATHER_API_KEY！")
-    exit()
-
-print(f"🔑 正在使用 Key: {api_key[:5]}... (已隐藏后续字符)")
-
-# ================= 第一步：测试城市搜索 =================
-print("\n--- 测试 1: 城市搜索 (GeoAPI) ---")
-geo_url = f"{api_host}/geo/v2/city/lookup?location=北京&key={api_key}"
-print(f"🌐 请求 URL: {geo_url}")
 
 try:
-    resp = requests.get(geo_url, timeout=10)
-    print(f"📡 状态码: {resp.status_code}")
-    data = resp.json()
-    
-    if data.get("code") == "200":
-        location_id = data["location"][0]["id"]
-        print(f"✅ 成功获取北京 ID: {location_id}")
-        
-        # ================= 第二步：测试天气查询 =================
-        print("\n--- 测试 2: 实时天气 (Weather Now) ---")
-        weather_url = f"{api_host}/v7/weather/now?location={location_id}&key={api_key}"
-        print(f"🌐 请求 URL: {weather_url}")
-        
-        resp2 = requests.get(weather_url, timeout=10)
-        print(f"📡 状态码: {resp2.status_code}")
-        weather_data = resp2.json()
-        
-        if weather_data.get("code") == "200":
-            print("\n🎉 恭喜！天气 API 全线测试成功！返回数据如下：")
-            print(f"城市: 北京")
-            print(f"温度: {weather_data['now']['temp']}度")
-            print(f"天气: {weather_data['now']['text']}")
-            print(f"风向: {weather_data['now']['windDir']} {weather_data['now']['windScale']}级")
-        else:
-            print(f"\n❌ 天气查询失败，返回错误: {weather_data}")
-    else:
-        print(f"\n❌ 城市搜索失败，返回错误: {data}")
-except Exception as e:
-    print(f"\n❌ 发生网络异常: {e}")
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except Exception:
+    pass
+
+KEY = os.getenv("QWEATHER_API_KEY", "")
+HOST = os.getenv("QWEATHER_API_HOST", "https://kx3aatg55n.re.qweatherapi.com")
+
+
+@unittest.skipUnless(KEY, "没有 QWEATHER_API_KEY，跳过（这条要联网）")
+class WeatherTest(unittest.TestCase):
+    def test_geo_and_now(self):
+        import requests
+
+        try:
+            geo = requests.get(
+                f"{HOST}/geo/v2/city/lookup",
+                params={"location": "北京", "key": KEY},
+                timeout=10,
+            )
+            geo.raise_for_status()
+            geo_data = geo.json()
+            self.assertEqual(geo_data.get("code"), "200", geo_data)
+            location_id = geo_data["location"][0]["id"]
+
+            now = requests.get(
+                f"{HOST}/v7/weather/now",
+                params={"location": location_id, "key": KEY},
+                timeout=10,
+            )
+            now.raise_for_status()
+            now_data = now.json()
+        except requests.RequestException as exc:
+            # 网络不通/超时是环境问题，不是代码坏了 —— 判跳过，免得 check.py 冤枉变红
+            self.skipTest(f"连不上天气接口：{exc}")
+
+        self.assertEqual(now_data.get("code"), "200", now_data)
+        self.assertIn("temp", now_data.get("now", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import py_compile
 import re
@@ -133,15 +134,135 @@ def step_doc() -> None:
         record("结构文档", True, f"与仓库一致（{len(root_py)} 个根 .py）")
 
 
+# ---------- 3.5 单元测试（tests/，离线、免费） ----------
+def step_tests() -> None:
+    proc = run_py(["-m", "unittest", "discover", "-s", "tests", "-t", "."], timeout=900)
+    out = (proc.stdout or "") + (proc.stderr or "")
+    ran = re.search(r"Ran (\d+) tests?", out)
+    skipped = re.search(r"skipped=(\d+)", out)
+    if proc.returncode != 0:
+        fails = [ln.strip() for ln in out.splitlines()
+                 if ln.strip().startswith(("FAIL:", "ERROR:"))]
+        record("单元测试", False, " | ".join(fails[:2]) or (out.strip()[-200:] or "退出码非 0"))
+        return
+    detail = f"{ran.group(1) if ran else '?'} 条通过"
+    if skipped:
+        detail += f"，{skipped.group(1)} 条跳过"
+    record("单元测试", True, detail)
+
+
+# ---------- 4.5 评测（她有没有跑偏） ----------
+EVAL_DIR = os.path.join(BASE, "scripts", "eval")
+REPORTS = {
+    "principles": ("principles_eval.py", "principles_eval_report.json"),
+    "lore": ("lore_eval.py", "lore_eval_report.json"),
+    "run_eval": ("run_eval.py", "eval_report.json"),
+}
+
+
+def _thresholds() -> dict:
+    path = os.path.join(EVAL_DIR, "thresholds.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _report(name: str) -> dict:
+    _, rel = REPORTS[name]
+    path = os.path.join(BASE, rel)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _pct(value) -> float:
+    """'95.0%' / 95.0 / '95' -> 95.0"""
+    if value is None:
+        return 0.0
+    return float(str(value).replace("%", "").strip() or 0)
+
+
+def step_eval_run() -> None:
+    """真跑三套评测。会调模型，慢且花钱——只有 --eval 才走这里。"""
+    print("   评测要真调模型，预计 20-30 分钟，钱也会花；用 --eval-now 可以只看旧报告。")
+    for name, (script, _) in REPORTS.items():
+        path = os.path.join(EVAL_DIR, script)
+        if not os.path.exists(path):
+            record(f"评测:{name}", False, f"找不到 {script}")
+            continue
+        print(f"   正在跑 {script} …")
+        proc = run_py([path], timeout=3600)
+        if proc.returncode != 0:
+            record(f"评测:{name}", False, (proc.stderr or proc.stdout or "")[-200:])
+    step_eval_judge()
+
+
+def step_eval_judge() -> None:
+    """只按 thresholds.json 判已有报告，不调模型。"""
+    th = _thresholds()
+
+    p = _report("principles")
+    if not p:
+        record("评测:原则", None, "还没有 principles_eval_report.json")
+    else:
+        rate = float(p.get("judge_rate") or 0)
+        kw = (p.get("keyword_passed") or 0) / max(1, p.get("total") or 1) * 100
+        lo = float((th.get("principles") or {}).get("judge_rate_min", 90))
+        kw_lo = float((th.get("principles") or {}).get("keyword_rate_min", 70))
+        ok = rate >= lo and kw >= kw_lo
+        record("评测:原则", ok,
+               f"裁判 {rate:.0f}%（线 {lo:.0f}%）、关键词 {kw:.0f}%（线 {kw_lo:.0f}%）")
+
+    lore = _report("lore")
+    if not lore:
+        record("评测:设定", None, "还没有 lore_eval_report.json")
+    else:
+        s = lore.get("summary") or {}
+        hit = _pct(s.get("命中率"))
+        fake = int(s.get("编造") or 0)
+        leak = int(s.get("闲聊泄漏") or 0)
+        cf = th.get("lore") or {}
+        ok = (hit >= float(cf.get("命中率_min", 80)) and fake <= int(cf.get("编造_max", 1))
+              and leak <= int(cf.get("闲聊泄漏_max", 1)))
+        record("评测:设定", ok,
+               f"命中 {hit:.0f}%（线 {cf.get('命中率_min', 80)}%）、编造 {fake}、闲聊泄漏 {leak}")
+
+    ev = _report("run_eval")
+    if not ev:
+        record("评测:全链路", None, "还没有 eval_report.json")
+    else:
+        total = int(ev.get("total") or 0)
+        crashed = int(ev.get("crashed") or 0)
+        ratio = (ev.get("completed") or 0) / max(1, total)
+        cf = th.get("run_eval") or {}
+        ok = crashed <= int(cf.get("crashed_max", 0)) and ratio >= float(cf.get("completed_ratio_min", 0.95))
+        record("评测:全链路", ok,
+               f"{ev.get('completed')}/{total} 完成、崩 {crashed}、均耗时 {ev.get('avg_duration')}s")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="整仓体检")
     ap.add_argument("--full", action="store_true", help="再加接口自检")
+    ap.add_argument("--eval", dest="eval_run", action="store_true",
+                    help="真跑三套评测（会真调模型、花钱、约 20-30 分钟）")
+    ap.add_argument("--eval-now", dest="eval_judge", action="store_true",
+                    help="不重跑，只按 thresholds.json 判已有报告（免费）")
     ap.add_argument("--list", action="store_true", help="只列出会跑什么")
     ns = ap.parse_args()
 
-    plan = ["语法", "核心导入", "离线自检"]
+    plan = ["语法", "核心导入", "单元测试", "离线自检"]
     if ns.full:
         plan.append("接口自检")
+    if ns.eval_run:
+        plan.append("评测（重跑）")
+    elif ns.eval_judge:
+        plan.append("评测（判旧报告）")
     plan.append("结构文档")
 
     if ns.list:
@@ -153,9 +274,14 @@ def main() -> int:
     print("=" * 52)
     step_syntax()
     step_imports()
+    step_tests()
     step_selfcheck()
     if ns.full:
         step_api_selftest()
+    if ns.eval_run:
+        step_eval_run()
+    elif ns.eval_judge:
+        step_eval_judge()
     step_doc()
 
     width = max(len(n) for n, _, _ in RESULTS)

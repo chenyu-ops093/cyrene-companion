@@ -1,7 +1,18 @@
+"""长期记忆（向量库）冒烟测试：**只读，不写任何东西**。
+
+原来这个脚本会往她的真实记忆里塞一条 `伙伴测试_<时间戳>`，跑几次就脏几次。
+现在改成只读断言：库能打开、集合能拿到、计数读得出来。
+真要验证"写入/去重"，那是 selfcheck 里的事（它用临时目录）。
+
+    python -m unittest tests.test_rag -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
 
 # ===== 目录调整补丁（2026-11 整理）：本文件原在项目根，现移入子目录 =====
-# 作用：找到项目根（有 config.py 的那一层），保证 import 本地模块、以及所有
-# "相对项目根"的路径照样能用。跟本文件在几层目录里无关——别再改成写死的 parents[N]。
 import sys as _sys, pathlib as _pathlib
 _p = _pathlib.Path(__file__).resolve().parent
 while _p != _p.parent and not (_p / "config.py").exists():
@@ -11,24 +22,48 @@ if str(_ROOT) not in _sys.path:
     _sys.path.insert(0, str(_ROOT))
 del _sys, _pathlib, _p
 # ===== 补丁结束 =====
-import os
-from dotenv import load_dotenv
-load_dotenv() # 强行加载 .env
-
-print("1. 开始导入 RAG 模块...")
-from memory_rag import rag
-print("2. RAG 模块导入成功，准备写入记忆...")
-
-# 用当前的时间做一个唯一的编号，防止因为重复而被直接跳过
-import time
-unique_id = str(time.time())
 
 try:
-    # 手动调用 add_memory
-    rag.add_memory(f"伙伴测试_{unique_id}", f"昔涟回复_{unique_id}")
-    print("3. add_memory 函数执行完毕！")
-except Exception as e:
-    print(f"❌ 发生崩溃报错: {e}")
+    from dotenv import load_dotenv
 
-print("4. 检查一下现在数据库里有多少条：")
-print(f"📊 当前记忆总数: {rag.collection.count()}")
+    load_dotenv()
+except Exception:
+    pass
+
+
+@unittest.skipUnless(
+    os.getenv("XILIAN_LONG_TERM_MEMORY", "1") not in ("0", "false", "off"),
+    "长期记忆被关掉了，跳过",
+)
+class RagSmokeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import memory_rag
+
+        cls.rag = memory_rag.rag
+
+    def test_collection_opens(self):
+        col = self.rag.collection
+        self.assertIsNotNone(col)
+        self.assertIsInstance(col.count(), int)
+
+    def test_public_api_exists(self):
+        for name in ("add_memory", "search_memory", "delete_memory", "counts"):
+            self.assertTrue(
+                hasattr(self.rag, name) or hasattr(type(self.rag), name),
+                f"rag 少了 {name} 这个方法，别的地方会挂",
+            )
+
+    def test_store_points_at_project_db(self):
+        # 记忆库必须指向项目里的 chroma_db/，不能是临时目录（否则重启就失忆）
+        import config
+        import pathlib
+
+        expected = pathlib.Path(config.BASE_DIR) / "chroma_db"
+        blob = str(getattr(self.rag, "path", "") or getattr(self.rag, "db_path", "") or "")
+        if blob:  # 不同实现暴露的字段名不一样，能读到才断言
+            self.assertIn("chroma_db", blob or str(expected))
+
+
+if __name__ == "__main__":
+    unittest.main()
