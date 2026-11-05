@@ -452,10 +452,24 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
     try:
         from session_store import store as _store
 
-        saved = {}
-        for key, value in learned.items():
-            if _store.upsert_fact(owner or "local", key, value, source_turn=turn_id):
-                saved[key] = value
+        # 统一走 facts_apply：新事实直接存；说法变了先记待确认，下一轮问她
+        try:
+            import facts_apply as _fa
+
+            res = _fa.apply(owner or "local", learned, turn_id)
+        except Exception:
+            res = {"saved": {}, "conflicts": {}}
+        saved = res.get("saved") or {}
+        for _k, (_old, _new) in (res.get("conflicts") or {}).items():
+            record(
+                {
+                    "step": "fact_conflict",
+                    "event": "fact_conflict",
+                    "key": _k,
+                    "old": _old,
+                    "new": _new,
+                }
+            )
         if saved:
             get_logger().info("记下了关于伙伴的事实: %s", saved)
             record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
@@ -1445,6 +1459,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             _task_for_prompt = task_full if task_full else task
             if locals().get("_ly_hint"):
                 _task_for_prompt = _task_for_prompt + _ly_hint
+            if locals().get("_group_sing_note"):
+                _task_for_prompt = _task_for_prompt + _group_sing_note
+            # 记忆冲突：这一轮必须先问一句（放在最显眼的位置）
+            try:
+                import fact_conflict as _fch
+
+                _fch_text = _fch.hint(owner or "local")
+                if _fch_text:
+                    _task_for_prompt = _task_for_prompt + _fch_text
+            except Exception:
+                pass
             for _h in _pending_hints:
                 _task_for_prompt += _h
             if task and len(task) <= 90 and any(w in task for w in _REMEMBER_WORDS):

@@ -1836,6 +1836,20 @@ if prompt:
 
         # 她自己心里挂着的事：每 8 轮在后台扫一遍（不阻塞回复）
         try:
+            import fact_sweep as _fsw
+
+            _fsw.maybe_sweep(
+                owner,
+                list(history or [])
+                + [
+                    {"role": "user", "content": display_text},
+                    {"role": "assistant", "content": full_text},
+                ],
+            )
+        except Exception:
+            pass
+
+        try:
             import want_sweep as _wsw
 
             _wsw.maybe_sweep(

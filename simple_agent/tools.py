@@ -300,6 +300,14 @@ class StartFocusInput(BaseModel):
     minutes: int = Field(default=25, ge=5, le=180, description="专注多少分钟，默认 25")
     task: str = Field(default="", max_length=80, description="这一轮要做什么（可留空）")
 
+class RecallMemoryInput(BaseModel):
+    """翻旧记忆。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(default="", max_length=40, description="要回忆的关键词或那件事（可空）")
+
+
 class NoteWantInput(BaseModel):
     """她自己想做的事（不为谁，是她自己的念头）。"""
 
@@ -668,6 +676,16 @@ def save_reading_note(
         return {"ok": False, "error": f"记录失败: {str(exc)[:150]}"}
 
 
+def recall_memory(query: str = "") -> dict:
+    """翻一翻旧记忆（他问"还记得…吗"的时候，先找再答）。"""
+    try:
+        import recall_tool
+
+        return recall_tool.recall_memory(query)
+    except Exception as exc:
+        return {"ok": False, "error": f"没翻成：{exc}"}
+
+
 def note_her_want(text: str, why: str = "", kind: str = "自己的") -> dict:
     """记下她自己想做的事（不是待办，不欠谁，只是她自己的念头）。"""
     if _NO_WRITE:
@@ -811,6 +829,15 @@ TOOLS = {
         "desc": "把值得记住的东西收进「她的收藏」：你说的话、喜欢的歌、一起看过的地方、她收到的小礼物。参数 content（内容）、kind（line/song/quote/place/thing）、note（她的一句感想，可空）。伙伴说「记住这个」「这首歌唱给你」，或她自己很想留住的时刻，可以用它。",
         "args": {"content": "string", "kind": "string", "note": "string（可空）"},
         "input_model": SaveFavoriteInput,
+    },
+    "recall_memory": {
+        "fn": recall_memory,
+        "desc": (
+            "翻一翻旧记忆：他说「你还记得…吗」「我们之前…」「那次」这类问题时，先用它找一找，别凭印象编。"
+            "参数 query（那件事的关键词，可空）。找到就按里面的日期和内容说；找不到就老实说记不清。"
+        ),
+        "args": {"query": "string（可空）"},
+        "input_model": RecallMemoryInput,
     },
     "note_her_want": {
         "fn": note_her_want,
