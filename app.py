@@ -1403,6 +1403,23 @@ if prompt:
         prompt = prompt + f"\n\n（伙伴还发了一个表情：[{_queued_pick}]）"
         display_text = (display_text or "") + f"[{_queued_pick}]"
 
+_TRIVIAL_PROMPTS = (
+    "在吗", "在不在", "在么", "晚安", "早安", "早上好", "晚上好", "午安", "睡了",
+    "你好", "hi", "hello", "嗯", "嗯嗯", "哦", "好", "好吧", "好的", "哈哈哈", "在",
+)
+def _worth_remembering(prompt: str, answer: str) -> bool:
+    """这句话值不值得进长期记忆（废话不写，越用越吵）。"""
+    p = (prompt or "").strip()
+    a = (answer or "").strip()
+    if not p or not a:
+        return False
+    if len(p) <= 6 and any(w in p.lower() for w in _TRIVIAL_PROMPTS):
+        return False
+    if len(p) < 5 and len(a) < 12:
+        return False
+    return True
+
+
 if prompt:
     st.session_state["_turn_started_at"] = time.time()
     turn_id = trace_log.new_turn_id()
@@ -1484,11 +1501,13 @@ if prompt:
                 st.write(full_text)
 
         # 她自己心里挂着的事：每 8 轮在后台扫一遍（不阻塞回复）
+        # 注意：这里必须给 owner。之前写的是裸 name `owner`，而这个脚本里从没定义过它，
+        # 于是每轮都 NameError 被下面的 except 吞掉——fact_sweep 一次都没真正跑过。
         try:
             import fact_sweep as _fsw
 
             _fsw.maybe_sweep(
-                owner,
+                "local",
                 list(history or [])
                 + [
                     {"role": "user", "content": display_text},
@@ -1502,7 +1521,7 @@ if prompt:
             import want_sweep as _wsw
 
             _wsw.maybe_sweep(
-                owner,
+                "local",
                 list(history or [])
                 + [
                     {"role": "user", "content": display_text},
@@ -1619,22 +1638,7 @@ if prompt:
     st.rerun()
 
 
-_TRIVIAL_PROMPTS = (
-    "在吗", "在不在", "在么", "晚安", "早安", "早上好", "晚上好", "午安", "睡了",
-    "你好", "hi", "hello", "嗯", "嗯嗯", "哦", "好", "好吧", "好的", "哈哈哈", "在",
-)
 
 
-def _worth_remembering(prompt: str, answer: str) -> bool:
-    """这句话值不值得进长期记忆（废话不写，越用越吵）。"""
-    p = (prompt or "").strip()
-    a = (answer or "").strip()
-    if not p or not a:
-        return False
-    if len(p) <= 6 and any(w in p.lower() for w in _TRIVIAL_PROMPTS):
-        return False
-    if len(p) < 5 and len(a) < 12:
-        return False
-    return True
 
 
