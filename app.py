@@ -1420,6 +1420,25 @@ def _worth_remembering(prompt: str, answer: str) -> bool:
     return True
 
 
+def _error_hint(err: str) -> str:
+    """把服务端错误翻译成一句人能看懂的运维提示（不给"她"念）。
+
+    为什么单拎出来：模型欠费 / Key 失效的时候，返回的是一坨 JSON，
+    以前这坨 JSON 会被塞进她的道歉话里，看起来像"她坏了"。
+    现在她说人话，这句话说问题，各自说各自的。
+    """
+    e = (err or "").lower()
+    if "insufficient_balance" in e or "402" in e:
+        return "模型账户额度不足（402）：去 MiniMax 充值，或在 .env 里换 OPENAI_BASE_URL 和 MODEL。"
+    if "401" in e or "invalid api key" in e or "authentication" in e or "unauthorized" in e:
+        return "API Key 无效或过期（401）：检查 .env 里的 MINIMAX_API_KEY。"
+    if "429" in e or "rate limit" in e or "too many requests" in e:
+        return "被限流了（429）：等几分钟再试。"
+    if "timeout" in e or "timed out" in e:
+        return "模型接口超时：网络或代理问题，看看 .env 里的 OPENAI_PROXY。"
+    return "服务端出错，详情在 logs/streamlit.log 里搜 turn_error。"
+
+
 if prompt:
     st.session_state["_turn_started_at"] = time.time()
     turn_id = trace_log.new_turn_id()
@@ -1499,6 +1518,11 @@ if prompt:
                 st.markdown(replace_stickers(full_text), unsafe_allow_html=True)
             except Exception:
                 st.write(full_text)
+
+        # 服务端出错时，她说的是兜底话术——真正的原因用运维口吻单独说，
+        # 不塞进她嘴里（以前 402 欠费的 JSON 就是这么被她念出来的）。
+        if str(result.get("status") or "") == "error":
+            st.warning("这次没能正常回答（上面是她的话术兜底）。" + _error_hint(result.get("error", "")))
 
         # 她自己心里挂着的事：每 8 轮在后台扫一遍（不阻塞回复）
         # 注意：这里必须给 owner。之前写的是裸 name `owner`，而这个脚本里从没定义过它，

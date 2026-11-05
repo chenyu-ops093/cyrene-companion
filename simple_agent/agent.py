@@ -568,8 +568,13 @@ def _single_stream(text: str):
 
 APOLOGY_TEMPLATE = (
     "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。"
-    "伙伴可以再讲一次吗？人家会认真听着的♪（{err}）"
+    "伙伴可以再讲一次吗？人家会认真听着的♪"
 )
+# 为什么不再把异常塞进这句话：
+# 以前是 `...♪（{err}）`，于是 API 欠费/超时的时候，她的嘴里会直接冒出
+# "Error code: 402 - {'type': 'error', 'insufficient_balance_error' ...}"，
+# 看起来像她坏了。真正的错误现在只进日志和 react() 返回的 "error" 字段，
+# 由界面（app.py）用运维口吻单独提示。
 
 
 def first_sticker_code(text: str) -> str | None:
@@ -876,7 +881,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         if draft_answer:
             yield draft_answer
         else:
-            yield APOLOGY_TEMPLATE.format(err=str(exc)[:80])
+            yield APOLOGY_TEMPLATE
 
 
 # ---------------- 设定类回答的清理 ----------------
@@ -2384,7 +2389,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             }
         )
         return {
-            "answer_stream": _single_stream(APOLOGY_TEMPLATE.format(err=str(exc)[:80])),
+            "answer_stream": _single_stream(APOLOGY_TEMPLATE),
             "trace": trace,
             "status": "error",
             "turn_id": turn_id,
