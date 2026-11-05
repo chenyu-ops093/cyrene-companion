@@ -153,59 +153,14 @@ if _STALE:
 
 
 # ---------- 首次运行：在页面上填 API Key（不用碰命令行） ----------
-def _key_setup_panel() -> bool:
-    """没有 Key 时显示填写卡片；已保存返回 True。"""
-    try:
-        import config as _cfg
+# ================= 界面小组件（已拆到 ui/）=================
+from ui.key_setup import _key_setup_panel  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.sessions import _session_label, _switch_session, _resolve_session_id  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.assets import _asset, LOGO, USER_AVATAR, AI_AVATAR  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.pages import _goto, _render_diary_page, _render_timeline_page  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.voice import _audio_mime, _play_voice_minimax, play_voice  # noqa: E402  —— 门面，老代码照旧用这些名字
 
-        if _cfg.api_key():
-            return False
-    except Exception:
-        return False
 
-    st.markdown("### 还差最后一步：填一个 API Key")
-    st.caption(
-        "这个 Key 存在你本机的 .env 里，不会上传。\n\n"
-        "MiniMax：platform.minimaxi.com → 控制台 → API 密钥 → 新建\n\n"
-        "OpenAI：platform.openai.com/api-keys"
-    )
-    _c1, _c2 = st.columns([4, 1])
-    _k = _c1.text_input("API Key", type="password", placeholder="把 Key 粘在这里（sk-... 或 MiniMax 的 key）",
-                        label_visibility="collapsed")
-    _which = st.radio("这是哪个平台的 Key？", ["MiniMax", "OpenAI"], horizontal=True)
-    if _c2.button("保存并开始", type="primary", use_container_width=True) and _k.strip():
-        env_path = Path(__file__).resolve().parent / ".env"
-        lines = []
-        if env_path.is_file():
-            lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        name = "MINIMAX_API_KEY" if _which == "MiniMax" else "OPENAI_API_KEY"
-        out, done = [], False
-        for ln in lines:
-            if ln.strip().startswith(f"{name}="):
-                out.append(f"{name}={_k.strip()}")
-                done = True
-            else:
-                out.append(ln)
-        if not done:
-            out.append(f"{name}={_k.strip()}")
-        if _which == "OpenAI" and not any(l.startswith("MODEL_BASE_URL=") for l in out):
-            out.append("MODEL_BASE_URL=https://api.openai.com/v1")
-        if _which == "MiniMax" and not any(l.startswith("MODEL_BASE_URL=") for l in out):
-            out.append("MODEL_BASE_URL=https://api.minimaxi.com/v1")
-            out.append("MODEL=MiniMax-M3")
-        env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
-        # 立刻生效：config 读的是环境变量，这里同步一份，免得非要重启
-        import os as _os
-
-        _os.environ[name] = _k.strip()
-        for _ln in out:
-            if _ln.startswith("MODEL_BASE_URL="):
-                _os.environ["MODEL_BASE_URL"] = _ln.split("=", 1)[1]
-            elif _ln.startswith("MODEL="):
-                _os.environ["MODEL"] = _ln.split("=", 1)[1]
-        st.success("保存好了，正在启动…")
-        st.rerun()
-    return True
 
 
 if _key_setup_panel():
@@ -275,51 +230,10 @@ if config.IS_CLOUD and not st.session_state.authenticated:
 # =============================================
 
 # ================= 会话解算 =================
-def _session_label(session: dict) -> str:
-    title = (session.get("title") or "未命名会话").strip()
-    count = session.get("message_count", 0)
-    updated = (session.get("updated_at") or "")[5:16]
-    return f"{title}（{count} 条 · {updated}）"
 
 
-def _switch_session(session_id: str) -> None:
-    st.session_state["session_id"] = session_id
-    st.session_state["session_gen"] = st.session_state.get("session_gen", 0) + 1
-    st.session_state.pop("last_trace", None)
-    st.session_state.pop("last_turn_id", None)
-    if not config.IS_CLOUD:
-        try:
-            st.query_params["s"] = session_id
-        except Exception:
-            pass
 
 
-def _resolve_session_id() -> str:
-    """URL 深链 -> 本浏览器会话 -> 新建/最近一个。"""
-    if not config.IS_CLOUD:
-        try:
-            wanted = st.query_params.get("s")
-        except Exception:
-            wanted = None
-        if isinstance(wanted, list):
-            wanted = wanted[0] if wanted else None
-        if wanted and store.session_exists(wanted):
-            st.session_state["session_id"] = wanted
-            return wanted
-
-    sid = st.session_state.get("session_id")
-    if sid and store.session_exists(sid):
-        return sid
-
-    # 云端：每个浏览器会话各自一个（互不偷看）；本地：接着最近更新的那个
-    sid = store.create_session() if config.IS_CLOUD else store.ensure_default_session()
-    st.session_state["session_id"] = sid
-    if not config.IS_CLOUD:
-        try:
-            st.query_params["s"] = sid
-        except Exception:
-            pass
-    return sid
 
 
 migration = store.migrate_legacy()
@@ -334,18 +248,9 @@ if migration.get("migrated") and not st.session_state.get("migration_notice_show
 session_id = _resolve_session_id()
 
 # ================= 资源文件 =================
-def _asset(name: str) -> str | None:
-    """存在才返回路径，避免图片缺失时把页面搞崩。"""
-    try:
-        return name if (config.BASE_DIR / name).is_file() else None
-    except Exception:
-        return None
 
 
-LOGO = _asset("logo.png")
-USER_AVATAR = _asset("user.png") or "🧑"
 # 昔涟的头像：优先用新画的这幅（xilian_avatar.png），找不到就退回旧图，再找不到用 emoji
-AI_AVATAR = _asset("xilian_avatar.png") or _asset("xilian.png") or "🌸"
 
 # ================= 顶部品牌栏（应用化） =================
 # 用自绘的一条栏代替 Streamlit 的大标题：更像"桌面应用"，而不是"网页文档"
@@ -411,63 +316,8 @@ _view = _picked or _current_view
 st.session_state["view"] = _view
 
 
-def _goto(view: str) -> None:
-    """切换页面：排一个意图，重跑时在控件创建前应用。"""
-    st.session_state["_goto"] = view
-    st.rerun()
 
 
-def _render_diary_page() -> None:
-    """她的日记：单独一页（不进侧边栏，避免打扰观感）。"""
-    try:
-        import diary as diary_mod
-    except Exception as exc:
-        st.error(f"日记模块加载失败：{exc}")
-        return
-
-    entries = diary_mod.entries("local", limit=40)
-    head_left, head_right = st.columns([3, 2])
-    with head_left:
-        st.markdown("### 📔 她的日记")
-        st.caption(f"共 {len(entries)} 篇 · 周记每周一篇，其余只写给值得留下的那些天")
-    with head_right:
-        col_a, col_b = st.columns(2)
-        if col_a.button("让她写一篇", key="btn_diary_write", **wide()):
-            with st.spinner("她正在落笔…"):
-                result = diary_mod.write("local", "daily", diary_mod.today())
-            if result.get("ok"):
-                st.success(f"写好了：{result.get('title')}")
-                st.rerun()
-            else:
-                st.error(result.get("error") or "这一次没写成")
-        if col_b.button("写周记", key="btn_diary_weekly", **wide()):
-            with st.spinner("她正在回顾这一周…"):
-                result = diary_mod.write("local", "weekly", diary_mod.today())
-            if result.get("ok"):
-                st.success(f"写好了：{result.get('title')}")
-                st.rerun()
-            else:
-                st.error(result.get("error") or "这一次没写成")
-
-    st.markdown("")
-
-    if not entries:
-        st.info(
-            "她还没写过日记。\n\n"
-            "自动规矩：每周一篇周记；某天有纪念日、种了心情花、或你们聊得比较多，就会给她写一篇「那一天」。"
-            "也可以点上面的按钮让她现在就写。"
-        )
-        return
-
-    for entry in entries:
-        tag = "周记" if entry.get("kind") == "weekly" else "日记"
-        with st.container(border=True):
-            top_left, top_right = st.columns([6, 1])
-            top_left.markdown(f"**{entry.get('title') or '无题'}**　`{entry.get('day')} · {tag}`")
-            if top_right.button("✕", key=f"del_diary_{entry.get('id')}", help="删掉这一篇"):
-                diary_mod.remove("local", int(entry.get("id")))
-                st.rerun()
-            st.markdown(entry.get("body") or "")
 
 
 if _view == "她的日记":
@@ -482,73 +332,6 @@ if _view == "她的日记":
     st.stop()
 
 
-def _render_timeline_page() -> None:
-    """我们的年表：日记 / 里程碑 / 她记得的事，按时间倒序串起来。"""
-    try:
-        import timeline as tl
-    except Exception as exc:
-        st.error(f"年表模块加载失败：{exc}")
-        return
-
-    _kind_options = {"日记": ("daily", "weekly"), "纪念日": ("milestone",), "她记得的事": ("fact",)}
-    head_left, head_right = st.columns([3, 2])
-    with head_left:
-        st.markdown("### 🌱 我们的年表")
-    with head_right:
-        _range_label = st.selectbox(
-            "时间范围", ["全部", "最近 7 天", "最近 30 天", "最近 90 天"], key="tl_range", label_visibility="collapsed"
-        )
-    _days = {"全部": None, "最近 7 天": 7, "最近 30 天": 30, "最近 90 天": 90}[_range_label]
-
-    _picked_kinds = st.multiselect(
-        "显示哪些",
-        list(_kind_options.keys()),
-        default=list(_kind_options.keys()),
-        key="tl_kinds",
-        label_visibility="collapsed",
-    )
-    if not _picked_kinds:
-        st.info("至少选一类，才能看到年表哦。")
-        return
-
-    _kinds: list[str] = []
-    for label in _picked_kinds:
-        _kinds.extend(_kind_options[label])
-
-    events = tl.collect(
-        "local",
-        include_diary=any(k in _kinds for k in ("daily", "weekly")),
-        include_facts="fact" in _kinds,
-        include_milestones="milestone" in _kinds,
-    )
-    events = tl.in_range(events, _days)
-
-    if not events:
-        st.info("这段时间还没有记忆。等你们多聊几天，她会慢慢把它填满的。")
-        return
-
-    stats = tl.stats(events)
-    kind_bits = " · ".join(f"{tl.KIND_LABELS.get(k, k)} {v}" for k, v in sorted(stats["kinds"].items()))
-    st.caption(
-        f"从 **{stats['first']}** 到 **{stats['last']}**，跨 {stats['span_days']} 天 · 共 {stats['count']} 条（{kind_bits}）"
-    )
-
-    for month, month_items in tl.group_by_month(events):
-        st.markdown(f"#### {tl.month_label(month)}")
-        for day, day_items in tl.group_by_day(month_items):
-            with st.container(border=True):
-                st.markdown(
-                    f"`{tl.day_label(day)}`　<span style='opacity:.55;font-size:.85em'>{tl.relative(day)}</span>",
-                    unsafe_allow_html=True,
-                )
-                for event in day_items:
-                    if event.kind in ("daily", "weekly"):
-                        with st.expander(f"{event.icon} {event.label} · {event.title}", expanded=False):
-                            st.markdown(event.detail or "（这一篇没有正文）")
-                    elif event.kind == "fact":
-                        st.markdown(f"{event.icon} **{event.title}**：{event.detail}")
-                    else:
-                        st.markdown(f"{event.icon} **{event.title}**　<span style='opacity:.6;font-size:.85em'>{event.detail}</span>", unsafe_allow_html=True)
 
 
 if _view == "年表":
@@ -620,145 +403,11 @@ st.markdown("当前使用的模型：`" + MODEL + "` —— *“你答应过会�
 
 
 # ================= 音频格式识别 =================
-def _audio_mime(data: bytes) -> str:
-    """按文件头判断音频类型。
-
-    本地声音（GPT-SoVITS）返回的是 WAV，云端 MiniMax 返回的是 MP3；
-    如果一律写死 format="audio/mp3"，WAV 会播不出来（浏览器解不了）→ 静音。
-    """
-    if not data:
-        return "audio/mpeg"
-    if data[:4] == b"RIFF":
-        return "audio/wav"
-    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2") or data[:2] == b"\xff\xff":
-        return "audio/mpeg"
-    return "audio/mpeg"
 
 
 # ================= TTS =================
-def _play_voice_minimax(clean: str) -> bytes | None:
-    """云端 MiniMax TTS（原来那套）。"""
-    api_key = os.getenv("MINIMAX_API_KEY")
-    if not api_key:
-        st.warning("没有配置 MINIMAX_API_KEY，暂时没办法让小涟说话呢~")
-        return None
-    voice_id = os.getenv("MINIMAX_VOICE_ID", "XilianVoice01")
-
-    url = "https://api.minimaxi.com/v1/t2a_v2"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": "speech-2.8-hd",
-        "text": clean,
-        "voice_setting": {
-            "voice_id": voice_id,
-            "speed": 0.97,
-            "vol": 1.0,
-            "pitch": -1,
-            "emotion": "happy",
-        },
-        "audio_setting": {"sample_rate": 32000, "bitrate": 128000, "format": "mp3"},
-    }
-
-    try:
-        # 云端偶发 SSL EOF：重试一次再放弃
-        last_error = None
-        response = None
-        for attempt in range(2):
-            try:
-                response = requests.post(url, json=payload, headers=headers, timeout=90)
-                response.raise_for_status()
-                break
-            except Exception as exc:
-                last_error = exc
-                if attempt == 0:
-                    time.sleep(1.5)
-                    continue
-                raise
-        if response is None:
-            raise last_error or RuntimeError("云端无响应")
-        data = response.json()
-        audio_hex = (data.get("data") or {}).get("audio")
-        if not audio_hex:
-            st.error("云端 TTS 没有返回音频呢，请稍后再试~")
-            return None
-        return bytes.fromhex(audio_hex)
-    except Exception as exc:
-        config.get_logger().warning("MiniMax TTS 语音生成失败：%s", exc)
-        st.error(f"云端TTS报错: {exc}")
-        return None
 
 
-def play_voice(text: str, message_index: int = 0):
-    """按 config.TTS_PROVIDER 决定用本地还是云端；本地失败自动退回云端。
-
-    - local  : 只用本地（失败就没声音，但会在界面上说明）
-    - auto   : 本地优先，失败退回云端
-    - minimax: 只用云端（默认，和以前一样）
-    """
-    if not config.TTS_ENABLED:
-        return None
-
-    clean = strip_markdown_for_tts(text)  # 链接/暗号/markdown 都不念
-    if not clean:
-        return None
-
-    cache = st.session_state.setdefault("tts_cache", {})
-    # 缓存键带上"模型版本 + 磁盘缓存版本"：换了 v2→v2Pro 之后旧音频不能再复用
-    try:
-        import os as _os
-
-        import tts_local as _tl_key
-
-        _tag = str(_os.getenv("XILIAN_TTS_VERSION", "v2Pro")) + "|" + str(_tl_key.CACHE_VERSION)
-    except Exception:
-        _tag = "v2Pro|4"
-    cache_key = hashlib.sha1((clean + "||" + _tag).encode("utf-8")).hexdigest()
-    if cache_key in cache:
-        return cache[cache_key]
-
-    provider = getattr(config, "TTS_PROVIDER", "minimax")
-
-    # auto 模式：只有"本地服务已经预热好、且句子不长"时才用本地；
-    # 否则直接云端 —— 避免点一次等 100 秒（冷启动 78s + 合成 30s）
-    if provider == "auto":
-        limit = int(getattr(config, "TTS_LOCAL_MAX_CHARS", 120) or 120)
-        local_ready = False
-        try:
-            import tts_local as _tl_check
-
-            local_ready = _tl_check.is_up(timeout=0.6)
-        except Exception:
-            local_ready = False
-        if len(clean) > limit:
-            config.get_logger().info("语音 %d 字 > %d，走云端", len(clean), limit)
-            provider = "minimax"
-        elif not local_ready:
-            config.get_logger().info("本地声音未就绪（未预热），这次走云端")
-            provider = "minimax"
-
-    if provider in ("local", "auto"):
-        try:
-            import tts_local
-
-            audio = tts_local.synthesize(clean, speed=getattr(config, "TTS_LOCAL_SPEED", 1.0))
-        except Exception as exc:
-            config.get_logger().warning("本地 TTS 调用异常：%s", exc)
-            audio = None
-        if audio:
-            cache[cache_key] = audio
-            return audio
-        if provider == "local":
-            st.error("本地声音服务没起来（托盘里可以启动，或先切回云端声音）")
-            return None
-        config.get_logger().info("本地 TTS 不可用，退回云端")
-
-    audio = _play_voice_minimax(clean)
-    if audio:
-        cache[cache_key] = audio
-    return audio
 
 
 # ================= 侧边栏 =================
