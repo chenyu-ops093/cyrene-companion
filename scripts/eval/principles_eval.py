@@ -12,12 +12,15 @@
 from __future__ import annotations
 
 # ===== 目录调整补丁（2026-11 整理）：本文件原在项目根，现移入子目录 =====
-# 作用：保证 import 本地模块、以及所有"相对项目根"的路径照样能用。
+# 作用：找到项目根（有 config.py 的那一层），保证 import 本地模块、以及所有
+# "相对项目根"的路径照样能用。跟本文件在几层目录里无关——别再改成写死的 parents[N]。
 import sys as _sys, pathlib as _pathlib
-_ROOT = _pathlib.Path(__file__).resolve().parents[1]
-for _p in (_ROOT / "scripts", _ROOT):
-    if str(_p) not in _sys.path:
-        _sys.path.insert(0, str(_p))
+_p = _pathlib.Path(__file__).resolve().parent
+while _p != _p.parent and not (_p / "config.py").exists():
+    _p = _p.parent
+_ROOT = _p
+if str(_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_ROOT))
 del _sys, _pathlib, _p
 # ===== 补丁结束 =====
 
@@ -26,7 +29,7 @@ import json
 import time
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parents[1]
+BASE = Path(__file__).resolve().parents[2]
 CASES = BASE / "principles_eval_cases.json"
 REPORT = BASE / "principles_eval_report.json"
 CORE = BASE / "principles_core.txt"

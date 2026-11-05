@@ -15,12 +15,15 @@
 from __future__ import annotations
 
 # ===== 目录调整补丁（2026-11 整理）：本文件原在项目根，现移入子目录 =====
-# 作用：保证 import 本地模块、以及所有"相对项目根"的路径照样能用。
+# 作用：找到项目根（有 config.py 的那一层），保证 import 本地模块、以及所有
+# "相对项目根"的路径照样能用。跟本文件在几层目录里无关——别再改成写死的 parents[N]。
 import sys as _sys, pathlib as _pathlib
-_ROOT = _pathlib.Path(__file__).resolve().parents[1]
-for _p in (_ROOT / "scripts", _ROOT):
-    if str(_p) not in _sys.path:
-        _sys.path.insert(0, str(_p))
+_p = _pathlib.Path(__file__).resolve().parent
+while _p != _p.parent and not (_p / "config.py").exists():
+    _p = _p.parent
+_ROOT = _p
+if str(_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_ROOT))
 del _sys, _pathlib, _p
 # ===== 补丁结束 =====
 
@@ -53,6 +56,8 @@ EXCLUDE_DIRS = {
     "static_api", "data", "books", ".streamlit", "_avatar_final", "api", "miniprogram", "test_sandbox_db", "voice_tools", "lore_inbox", "_acl_reports",
     # 语音 / QQ 相关代码（最小版不需要）
     "launcher",
+    # 2026-11 整理后新增的开发目录：一个都不该进最小版
+    "tools", "scripts", "archive", "tests", "_analysis",
 }
 
 EXCLUDE_FILES = {
@@ -265,6 +270,21 @@ def copy_tree(src: Path, dst: Path) -> tuple[int, int]:
     return files, size
 
 
+def copy_seeds(dst: Path) -> int:
+    """把 scripts/seed 里的种子脚本**平铺**到目标根目录，返回拷了几个。
+
+    为什么要平铺：最小版的 bootstrap_memory.py 里是 `import ingest_lore` 这种写法，
+    它必须能在 dist 根目录被 import 到，不能留 scripts/seed/ 这一层。
+    """
+    src = BASE / "scripts" / "seed"
+    n = 0
+    if src.is_dir():
+        for p in sorted(src.glob("*.py")):
+            shutil.copy2(p, dst / p.name)
+            n += 1
+    return n
+
+
 def main() -> int:
     if DIST.exists():
         def _onerror(func, path, exc):
@@ -285,9 +305,12 @@ def main() -> int:
     req = BASE / "requirements_min.txt"
     if req.is_file():
         shutil.copy2(req, DIST / "requirements.txt")
-    chk = BASE / "检查环境.py"
+    chk = BASE / "scripts" / "checks" / "检查环境.py"
     if chk.is_file():
         shutil.copy2(chk, DIST / "检查环境.py")
+
+    # 2.5) 种子脚本：铺"只有她自己"的初始记忆用，必须平铺到根目录（bootstrap 里是 `import ingest_*`）
+    seeded = copy_seeds(DIST)
 
     # 3) 启动脚本 / 模板
     (DIST / "start.bat").write_text(START_BAT, encoding="utf-8")

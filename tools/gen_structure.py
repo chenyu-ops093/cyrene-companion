@@ -115,7 +115,8 @@ HEAD = """# 仓库结构（整理后）
 
 | 目录 | 内容 | 注意 |
 | --- | --- | --- |
-| `archive/` | 31 个一次性脚本（patch_* / fix_* / ingest_* / recover_* / merge_* / migrate_*） | **别重跑**，见 `archive/DO_NOT_RUN.md` |
+| `archive/` | 27 个一次性脚本（patch_* / fix_* / recover_* / merge_* / migrate_*） | **别重跑**，见 `archive/DO_NOT_RUN.md` |
+| `scripts/seed/` | 4 个种子脚本（ingest_*）：给新安装铺「只有她自己」的初始记忆 | 打包最小版时平铺进 dist |
 | `tools/` | 开发 / 构建 / 导出 / QQ / 哔哩哔哩工具 | 搬过家，文件头有一段「目录调整补丁」，别删 |
 | `scripts/eval/` | 评测与指标脚本 | `run_eval.py` 是总入口 |
 | `scripts/checks/` | 环境体检小工具 | 主入口 `selfcheck.py` 仍在根目录 |
@@ -123,22 +124,26 @@ HEAD = """# 仓库结构（整理后）
 
 ## 搬过家的脚本为什么还能跑
 
-每个被搬走的文件开头都加了一段补丁：
+每个被搬走的文件开头都加了一段补丁，**往上找到有 `config.py` 的那一层当项目根**：
 
 ```python
-_ROOT = _pathlib.Path(__file__).resolve().parents[1]
-for _p in (_ROOT / "scripts", _ROOT):
-    if str(_p) not in _sys.path:
-        _sys.path.insert(0, str(_p))
+_p = _pathlib.Path(__file__).resolve().parent
+while _p != _p.parent and not (_p / "config.py").exists():
+    _p = _p.parent
+_ROOT = _p
+if str(_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_ROOT))
 ```
 
-同时文件里的 `Path(__file__).parent` 被改成了 `parents[1]`——因为文件往下挪了一层，
-而它要找的东西（`config.py`、`trace.jsonl`、`app.py`）还在根目录。
-**这两件事是成对出现的：删掉任何一半，`tools/` 里的脚本就会找不到东西。**
+**故意不写 `parents[1]`**：第一版就是那样写的，结果 `scripts/eval/` 这种两层目录全错——
+多一层就找不到根。现在这个写法跟层数无关，以后再挪也不会坏。
+
+配套的第二件事：文件里的 `Path(__file__).parent` 被改成了指向项目根（`parents[N]` / 多套一层 `dirname`），
+因为文件往下挪了，而它要找的东西（`config.py`、`trace.jsonl`、`app.py`）还在根目录。
+**这两件事是成对出现的：删掉任何一半，搬走的脚本就会找不到东西。**
 
 ## 已知待办
 
-- `tools/build_portable.py` 里有一份写死的打包清单，文件搬家后需要跟着改（还没改）。
 - `docs/_inventory.md` 等旧文档里还是老路径，以本文件为准。
 - `chroma_db/`、`sessions.db`、`voice_ref/` 不在版本库里：**换电脑要先拷这几个**，否则她会失忆、会没声音。
 """
