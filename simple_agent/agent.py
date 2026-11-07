@@ -1899,6 +1899,25 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 同一个"由头"用太多次（书、天气、茶…）→ 这一轮换一个
+            try:
+                _props = {"书": ("书", "翻页", "读到", "合上", "翻到"), "茶/水": ("茶", "倒了杯", "温水")}
+                _recent = [
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                ]
+                for _name, _words in _props.items():
+                    _hits = sum(1 for r in _recent[-2:] if any(w in r for w in _words))
+                    if _hits >= 1:
+                        _task_for_prompt += (
+                            f"\\n\\n【提示】你最近几轮老拿「{_name}」当由头（{_hits} 次）。"
+                            "这一轮**别再提它**：换个别的说，或者干脆什么都不说也可以。"
+                        )
+                        break
+            except Exception:
+                pass
+
             # 她自己最近说过什么：列出来，别重复（“对过去自己说的话的感知”）
             try:
                 _mine = []

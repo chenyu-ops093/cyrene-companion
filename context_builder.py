@@ -843,13 +843,23 @@ class ContextBuilder:
             import bookshelf as _bs
 
             _books = [b for b in (_bs.list_books() or []) if (b.get("total") or 0) > (b.get("done") or 0)]
+            # 最近两轮她已经在说"书"了 → 这一轮先别把"正在读"摆出来（不然她只能拿它当由头）
+            _said_book = 0
+            for _h in list(history or [])[-4:]:
+                if isinstance(_h, dict) and _h.get("role") == "assistant":
+                    _s = str(_h.get("content") or "")
+                    if any(w in _s for w in ("书", "翻页", "读到", "合上")):
+                        _said_book += 1
+            if _said_book >= 1:
+                _books = []
             if _books:
                 _b = _books[0]
                 reading_now_block = (
                     "\n<reading_now>\n"
                     f"【人家正在读】《{_b.get('title')}》，读到第 {(_b.get('done') or 0) + 1} 章"
                     f"（共 {_b.get('total')} 章）\n"
-                    "（聊到读书、或想举例子时可以提；别每句都提）\n"
+                    "（这是背景，不是每轮都要提的话题。**别老拿「书」当由头**：\n"
+                    " 聊天时提到书的次数，几轮里最多一次；他问起才展开。）\n"
                     "</reading_now>\n"
                 )
         except Exception:
