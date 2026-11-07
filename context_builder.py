@@ -811,14 +811,31 @@ class ContextBuilder:
                     _day = (_day + "\n" + _life) if _day else _life
             except Exception:
                 pass
+            # 他没问读书：把她今天"读书"那几句从 _day 里删掉（不是嘱咐，是真没有）
+            _asked_read = any(w in (task or "") for w in ("读", "书", "小说", "看什么", "札记", "笔记"))
+            if _day and not _asked_read:
+                _kept = "".join(
+                    s
+                    for s in re.split(r"(?<=[。！？\n])", _day)
+                    if s.strip() and not any(w in s for w in ("书", "读", "翻"))
+                )
+                _day = _kept.strip()
             if _day:
                 her_day_block = (
                     "\n<her_day>\n" + _day + "\n"
-                    f"（这是你自己今天的样子：聊到吃了什么、做了什么、读了什么、心情时，按这里的说，别现编；也别每句都汇报。\n"
+                    "（这是你自己今天的样子 —— **背景，不是话题**。\n"
+                    " 他**没问起**的时候，不要主动汇报你今天做了什么、吃了什么、读了什么、心情怎样；\n"
+                    " 他问了才按这里的说，别现编。\n"
             f"【现在几点】{now_text()} —— 这个点属于「{period_of()}」，对应的一顿是「{meal_at()}」；\n"
             "还没到的那一顿不要说成已经吃了，已经吃过的那一顿不要说成还没吃。你不上学、不上班，没有同学同事，也不去食堂。）\n"
                     "</her_day>\n"
                 )
+                # 他没问读书 → 连"翻书/合上书"这种动作也别用
+                if not any(w in (task or "") for w in ("读", "书", "小说", "看什么", "札记", "笔记")):
+                    her_day_block = her_day_block.replace(
+                        "</her_day>",
+                        "（**这一轮别碰书**：别用「翻书 / 合上书 / 停在那一页」这类动作，也别提你在读什么。）\n</her_day>",
+                    )
 
         except Exception:
             her_day_block = ""
@@ -851,6 +868,9 @@ class ContextBuilder:
                     if any(w in _s for w in ("书", "翻页", "读到", "合上")):
                         _said_book += 1
             if _said_book >= 1:
+                _books = []
+            # 只在"他问起读书"时才摆出来（没问就别给她这个由头）
+            if not any(w in (task or "") for w in ("读", "书", "小说", "看什么", "札记", "笔记")):
                 _books = []
             if _books:
                 _b = _books[0]
