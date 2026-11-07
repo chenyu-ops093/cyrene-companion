@@ -20,7 +20,8 @@ import json_store
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "spine_state.json"
-MAX_TURNS = 3          # 被记的那一轮不算，之后还留两轮
+MAX_TURNS = 3          # 轮数上限
+COOL_HOURS = 2.0       # 时间上限：隔两小时自己也淡了（人不会数轮）          # 被记的那一轮不算，之后还留两轮
 
 
 def _default() -> dict:
@@ -41,6 +42,22 @@ def set_sting(owner: str = "local", quote: str = "") -> dict:
     return rec
 
 
+def _stale(rec: dict | None) -> bool:
+    """放太久了就自己散（按时间，不只按轮数）。"""
+    if not rec:
+        return False
+    try:
+        from datetime import datetime as _dt
+
+        since = str(rec.get("since") or "")
+        if not since:
+            return False
+        age = (_dt.now() - _dt.strptime(since, "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600
+        return age >= COOL_HOURS
+    except Exception:
+        return False
+
+
 def peek(owner: str = "local") -> dict | None:
     """还有没有余温：有就返回 {quote, since, turns}。"""
     d = json_store.load(STATE, _default()) or {}
@@ -48,6 +65,10 @@ def peek(owner: str = "local") -> dict | None:
     if not isinstance(rec, dict):
         return None
     if int(rec.get("turns") or 0) >= MAX_TURNS:
+        return None
+    # 时间也会让它淡：隔两小时，再深的余温也散了
+    if _stale(rec):
+        clear(owner)
         return None
     return rec if rec.get("quote") else None
 

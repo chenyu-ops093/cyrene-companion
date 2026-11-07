@@ -24,6 +24,7 @@ import json_store
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "cold_state.json"
 COOL_TURNS = 2          # 被冒犯那一轮之后，还冷两轮
+COOL_HOURS = 1.5        # 时间上限：隔一个半小时也淡了（不数轮）
 
 
 def _default() -> dict:
@@ -70,6 +71,18 @@ def block(owner: str = "local", task: str = "") -> str:
     rec = get(owner)
     if not rec:
         return ""
+    # 隔太久了就自己淡（人不会数轮）
+    try:
+        from datetime import datetime as _dt2
+
+        since = str(rec.get("since") or "")
+        if since:
+            age = (_dt2.now() - _dt2.strptime(since, "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600
+            if age >= COOL_HOURS:
+                clear(owner)
+                return ""
+    except Exception:
+        pass
     left = max(0, COOL_TURNS - int(rec.get("turns") or 0))
     said = str(task or "")
     apologizing = any(w in said for w in ("对不起", "抱歉", "我错了", "别生气", "不该那样说", "我收回"))

@@ -657,10 +657,22 @@ def _single_stream(text: str):
     return gen()
 
 
-APOLOGY_TEMPLATE = (
-    "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。"
-    "伙伴可以再讲一次吗？人家会认真听着的♪"
+APOLOGY_TEMPLATES = (
+    "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。伙伴可以再讲一次吗？人家会认真听着的♪",
+    "刚刚人家走神了一下，把话弄丢了……再说一遍给人家听好不好。",
+    "这一下人家没接住呀。你再说一次，人家这次会好好听。",
+    "诶……刚才卡了一下。伙伴，再给人家一次机会吧。",
+    "人家刚才没答好。等人家缓一下，你愿意再说一遍吗。",
 )
+APOLOGY_TEMPLATE = APOLOGY_TEMPLATES[0]
+_APOLOGY_I = 0
+
+
+def apology_line() -> str:
+    """按次序换着说，别一句到底。"""
+    global _APOLOGY_I
+    _APOLOGY_I = (_APOLOGY_I + 1) % len(APOLOGY_TEMPLATES)
+    return APOLOGY_TEMPLATES[_APOLOGY_I]
 # 为什么不再把异常塞进这句话：
 # 以前是 `...♪（{err}）`，于是 API 欠费/超时的时候，她的嘴里会直接冒出
 # "Error code: 402 - {'type': 'error', 'insufficient_balance_error' ...}"，
@@ -1044,7 +1056,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         if draft_answer:
             yield draft_answer
         else:
-            yield APOLOGY_TEMPLATE
+            yield apology_line()
 
 
 # ---------------- 出口改写留痕 ----------------
@@ -2908,7 +2920,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             }
         )
         return {
-            "answer_stream": _single_stream(APOLOGY_TEMPLATE),
+            "answer_stream": _single_stream(apology_line()),
             "trace": trace,
             "status": "error",
             "turn_id": turn_id,
