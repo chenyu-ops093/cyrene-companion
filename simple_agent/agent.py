@@ -1899,6 +1899,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 口头禅：连着几轮都在用同一个说法
+            try:
+                import her_tic as _tic
+
+                _hers = [
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                ]
+                _tiph = _tic.hint(_hers)
+                if _tiph:
+                    _task_for_prompt += _tiph
+            except Exception:
+                pass
+
             # 同一个"由头"用太多次（书、天气、茶…）→ 这一轮换一个
             try:
                 _props = {"书": ("书", "翻页", "读到", "合上", "翻到"), "茶/水": ("茶", "倒了杯", "温水")}

@@ -512,6 +512,26 @@ class ContextBuilder:
         except Exception:
             partner_recent_block = ""
 
+        # 1.525 检索到的"她自己说过的话"，和最近说过的太像就别再喂回去
+        try:
+            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
+                import heavy as _hv
+
+                _recent_her = "".join(
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                )
+                if _recent_her:
+                    _keep = [
+                        ln
+                        for ln in str(retrieval.get("memory") or "").split("\n")
+                        if ln.strip() and not _hv._too_similar(ln, _recent_her)
+                    ]
+                    retrieval["memory"] = "\n".join(_keep)
+        except Exception:
+            pass
+
         # 1.53 歌词库：命中歌名/歌词就注入那几句
         lyrics_block = ""
         try:
