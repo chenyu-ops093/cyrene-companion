@@ -114,6 +114,41 @@ def send_private(uin: str, text: str, conf: dict | None = None) -> bool:
     return ok
 
 
+# ---------- 群聊旁听（不@也读，@才说）----------
+HEARD_DIR = config.BASE_DIR / "data" / "group_heard"
+_HEARD_MAX = 40
+
+
+def _heard_path(gid: str):
+    return HEARD_DIR / f"{gid}.json"
+
+
+def remember_group(gid: str, name: str, text: str) -> None:
+    """记下群里的一句话（不管是不是对她说的）。"""
+    try:
+        HEARD_DIR.mkdir(parents=True, exist_ok=True)
+        path = _heard_path(gid)
+        items = []
+        if path.is_file():
+            items = json.loads(path.read_text(encoding="utf-8"))
+        items = (items or [])[-_HEARD_MAX:]
+        items.append({"n": str(name)[:12], "t": str(text)[:80]})
+        json_store.save(path, items)
+    except Exception:
+        pass
+
+
+def heard_lines(gid: str, limit: int = 20) -> list[str]:
+    try:
+        path = _heard_path(gid)
+        if not path.is_file():
+            return []
+        items = json.loads(path.read_text(encoding="utf-8")) or []
+        return [f"{i.get('n')}：{i.get('t')}" for i in items[-limit:]]
+    except Exception:
+        return []
+
+
 def _group_context(msgs: list, self_id: str, limit: int = 6) -> str:
     """把群历史拼成"谁说了什么"，给她当上下文。"""
     lines: list[str] = []
@@ -134,6 +169,20 @@ def _group_context(msgs: list, self_id: str, limit: int = 6) -> str:
     return "【群里刚才在聊】（这是群聊，你只看到最近几条，不知道全部前因）\n" + "\n".join(lines)
 
 
+# 群里绝对不能出现的私事标记（出口兜底：真说漏了就换掉整句）
+_GROUP_PRIVATE = (
+    "只有我们", "私下", "上次我们", "我们俩", "表白", "约定", "玫瑰", "日记",
+    "绰号", "你答应的", "你跟我说过", "偷偷", "只有你知道",
+)
+
+
+def _group_public_safe(text: str) -> str:
+    s = str(text or "")
+    if any(w in s for w in _GROUP_PRIVATE):
+        return "这个不太好当众讲呀，私下再说吧。"
+    return s
+
+
 def send_group(gid: str, text: str, at_uin: str | None = None, conf: dict | None = None) -> bool:
     """发到群里；给了 at_uin 就先 @ 那个人。"""
     conf = conf or cfg()
@@ -149,6 +198,7 @@ def send_group(gid: str, text: str, at_uin: str | None = None, conf: dict | None
         parts.append({"type": "text", "data": {"text": " "}})
     parts.append({"type": "text", "data": {"text": text}})
     try:
+        _log.info("QQ 群发送(group=%s, at=%s)：%s", gid, at_uin or "无", str(text)[:40])
         _api("/send_group_msg", {"group_id": int(gid), "message": parts}, conf)
         return True
     except Exception as exc:
@@ -216,11 +266,28 @@ def reply_for(
     except Exception:
         answer = str(stream or "")
     answer = answer.strip()
+    # 危机硬拦截：拆成两条慢慢发（一口气五条像系统告警，不像人）
+    if result.get("status") == "crisis" and "\\n\\n" in answer:
+        _parts = [x.strip() for x in answer.split("\\n\\n") if x.strip()]
+        for _i, _p in enumerate(_parts):
+            if _i:
+                time.sleep(1.2)
+            send_private(peer, _p, conf)
+        return answer
+
     if not answer:
         err = result.get("error") or result.get("status") or "空回复"
         _log.warning("QQ：回复为空（%s）", str(err)[:120])
         answer = "人家刚才走神了…你能再说一遍吗？"
     store.add_message(sid, "assistant", answer, client_id=f"qq-{int(time.time())}")
+
+    # 客人留下的一句话（只留句子，不记是谁；上限在 guest_gift 里）
+    try:
+        import guest_gift as _gg
+
+        _gg.maybe_store(owner, text or "")
+    except Exception:
+        pass
 
     # 也进长期记忆（按 owner 隔离：你的是你的，别人的是别人的）
     try:
@@ -473,6 +540,10 @@ def _poll_once(conf: dict) -> None:
                 if not text:
                     continue
 
+                # 先旁听：不管是不是叫她，都把这句话记下来（她看得到群聊）
+                _snd = msg.get("sender") or {}
+                remember_group(gid, str(_snd.get("card") or _snd.get("nickname") or sender)[:12], text)
+
                 # 触发条件：@她，或者消息里提到她的名字
                 at_me = f"[CQ:at,qq={self_id}]" in raw
                 by_name = bool(conf.get("group_reply_by_name", True)) and any(
@@ -495,7 +566,14 @@ def _poll_once(conf: dict) -> None:
                 else:
                     _owner, _sid = f"qq:{sender}", _group_session_id(gid, sender)
 
-                _gctx = _group_context(gh.get("data", {}).get("messages") or [], str(self_id))
+                # 上下文用旁听记录（比最近 10 条 API 历史更长、更连续）
+                _heard = heard_lines(gid, 20)
+                _gctx = (
+                    "【群里刚才在聊】（这是群聊，你只看到最近这些，不知道全部前因）\n"
+                    + "\n".join(_heard)
+                    if _heard
+                    else _group_context(gh.get("data", {}).get("messages") or [], str(self_id))
+                )
                 _log.info("QQ 群（%s/%s，%s）：%s", gid, sender, "主人" if _owner == "local" else "访客", text[:40])
                 try:
                     answer = reply_for(
@@ -509,7 +587,9 @@ def _poll_once(conf: dict) -> None:
                 except Exception as exc:
                     _log.warning("QQ 群回复失败：%s", exc)
                     answer = "人家这边有点小状况，等下再说呀"
-                send_group(gid, answer, at_uin=sender, conf=conf)
+                # 群里回话不 @ 人（要 @ 就把 group_at_reply 设成 true）
+                _at = sender if bool(conf.get("group_at_reply", False)) else None
+                send_group(gid, answer, at_uin=_at, conf=conf)
 
     for _, peer in cands:
         if peer not in allow:
@@ -532,8 +612,14 @@ def _poll_once(conf: dict) -> None:
             if not text and not image:
                 continue
             _log.info("QQ 收到（%s）：%s", peer, text[:40])
+            # 私聊也要分人：只有 owner_uins 里的才按主人对待，
+            # 其他人一律访客（否则随便一个好友都能拿到你们的私事）
+            _owners = [str(x) for x in (conf.get("owner_uins") or [])]
+            _is_owner = str(peer) in _owners
             try:
-                answer = reply_for(peer, text, image)
+                answer = reply_for(
+                    peer, text, image, owner=("local" if _is_owner else f"qq:{peer}")
+                )
             except Exception as exc:
                 _log.warning("QQ 回复失败：%s", exc)
                 answer = "人家这边有点小问题，等一下下再说？"

@@ -41,6 +41,10 @@ def _think_extra(think: bool = False) -> dict:
         url = (_cfg.base_url() or "").lower()
     except Exception:
         url = ""
+    # DeepSeek 的思考模式**默认是开的**：不显式关掉，模型会把话全写进
+    # reasoning_content，content 为空 → 决策 JSON 解析失败（2026-11-05 踩过）
+    if "deepseek" in url:
+        return {"thinking": {"type": "enabled" if think else "disabled"}}
     if "minimax" not in url:
         return {}
     return {} if think else {"thinking": {"type": "disabled"}}
@@ -57,7 +61,7 @@ def plain_completion(prompt: str, temperature: float = 0.85, max_tokens: int = 1
     try:
         response = client.chat.completions.create(
             model=MODEL,
-            messages=[{"role": "user", "content": _user_content(prompt, image)}],
+            messages=_messages_for(prompt, image),
             temperature=temperature,
             max_tokens=max_tokens,
             # 关掉"思考"：不关的话 2600 token 会被 <think> 吃光，返回空
@@ -285,6 +289,70 @@ def build_prompt(task, observations, history, retrieval=None, session_id=None, m
 
 
 # ================= 解析器 =================
+def _messages_for(prompt: str, image: str | None = None):
+    """组装 messages。
+
+    为什么要拆 system / user
+        实测：同一段 9k tokens 的提示词，整段塞进 user 发两次 → 缓存只命中 128 tokens；
+        放进 system、user 只留一句 → 第二次缓存命中 9103/9104。
+        命中价是 ¥0.42/M，不命中 ¥2.1/M —— 差 5 倍。
+        XILIAN_SYSTEM_PROMPT=0 可以退回旧发法（排查用）。
+    """
+    if image:
+        return [{"role": "user", "content": _user_content(prompt, image)}]
+    try:
+        import os as _os
+
+        if (_os.getenv("XILIAN_SYSTEM_PROMPT", "1") or "1").strip() in ("0", "false", "off"):
+            return [{"role": "user", "content": prompt}]
+    except Exception:
+        pass
+    # 最有效的分法：把"稳定前缀"单独做成一条 system 消息。
+    # 实测：同一段前缀、不同任务 → 第二次调用缓存命中 6,784/8,608 tokens（约 80%）
+    try:
+        _VOL_MARKS = (
+            "<her_heavy>", "<callback", "<her_day>", "<reading_now>", "<lyrics",
+            "<her_promises>", "<still_hurt>", "<fact_conflict>", "<history>", "<task>",
+            # 检索类：每轮都可能不一样，必须切开，否则稳定段跟着变、缓存全废
+            "<long_term_memory>", "<lore>", "<her_book_notes>", "<her_book_views>",
+            "<her_reading>", "<her_opinions>", "<her_principles>", "<recollection>",
+            "<register>", "<partner_recent>", "<her_diary>", "<her_favorites>", "<her_self>",
+            "<shared_recent>", "<her_likes>", "<her_finds>", "<her_wants>", "<summary>",
+        )
+        _cut = -1
+        for _m in _VOL_MARKS:
+            _i = prompt.find(_m)
+            # 只认正文里的块标记：说明文字里也会提到 <long_term_memory> 之类，
+            # 那个位置（205）一旦被当成切点，整段提示词都会挤进 system、缓存全废
+            if _i > 3000 and (_cut < 0 or _i < _cut):
+                _cut = _i
+        if _cut > 2000:
+            return [
+                {"role": "system", "content": prompt[:_cut].rstrip()},
+                {"role": "user", "content": prompt[_cut:].strip()},
+            ]
+    except Exception:
+        pass
+
+    # 兜底：<task> 之前当 system，<task> 本身当 user
+    try:
+        i = prompt.rfind("<task>")
+        j = prompt.rfind("</task>")
+        if 0 < i < j:
+            head = prompt[:i].rstrip()
+            task = prompt[i + len("<task>"): j].strip()
+            if head and task:
+                return [
+                    {"role": "system", "content": head},
+                    {"role": "user", "content": task},
+                ]
+    except Exception:
+        pass
+    # 没有 <task>（比如改写/摘要这类内部提示）→ 整段照旧发 user，
+    # 不要塞占位句：她会把那句当成伙伴说的话来回应（"那就按上面说的来"）
+    return [{"role": "user", "content": prompt}]
+
+
 def _user_content(prompt: str, image: str | None = None):
     """组装发给模型的内容。
 
@@ -361,13 +429,36 @@ def _chat_json(prompt: str, image: str | None = None, think: bool = False):
     if client is None:
         raise RuntimeError("没有可用的模型客户端，请先在 .env 里配置 API Key")
     extra = _think_extra(think)
-    resp = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": _user_content(prompt, image)}],
-        temperature=0,
-        # 思考与否由她自己决定（见 self_think_gate）
-        extra_body=extra,
-    )
+    # 决策必须回 JSON。DeepSeek 光靠提示词不可靠（会整段写散文），
+    # 支持 json_object 的服务商就显式要求；不支持则退回普通调用。
+    _base = ""
+    try:
+        import config as _cfg
+
+        _base = (_cfg.base_url() or "").lower()
+    except Exception:
+        _base = ""
+    _json_mode = any(k in _base for k in ("deepseek", "openai", "moonshot", "dashscope"))
+    _kw = {"response_format": {"type": "json_object"}} if _json_mode else {}
+    try:
+        resp = client.chat.completions.create(
+            model=MODEL,
+            messages=_messages_for(prompt, image),
+            temperature=0,
+            # 思考与否由她自己决定（见 self_think_gate）
+            extra_body=extra,
+            **_kw,
+        )
+    except Exception as _exc:
+        if _kw and "json" in str(_exc).lower():
+            resp = client.chat.completions.create(
+                model=MODEL,
+                messages=_messages_for(prompt, image),
+                temperature=0,
+                extra_body=extra,
+            )
+        else:
+            raise
     choices = getattr(resp, "choices", None)
     text = (choices[0].message.content or "") if choices else ""
     usage = getattr(resp, "usage", None)
@@ -577,6 +668,48 @@ APOLOGY_TEMPLATE = (
 # 由界面（app.py）用运维口吻单独提示。
 
 
+_SCOLD_WORDS = (
+    "烦死", "讨厌你", "闭嘴", "滚", "废物", "笨蛋", "蠢", "垃圾", "难听",
+    "傻", "笨", "丑", "恶心", "吵死", "别说话", "不喜欢你", "你走开", "有毛病", "神经",
+)
+
+
+def repeat_info(task: str, history: list | None) -> tuple[int, str]:
+    """这句话他刚问过几次？（返回 (次数, 她上一轮的原话)）
+
+    只比用户说的话，纯标点/空格差异不算；同义改写不追（那是模型的事）。
+    """
+    def norm(s: str) -> str:
+        return re.sub(r"[\s，。！？、~～…♪,.!?]+", "", str(s or ""))
+
+    t = norm(task)
+    if not t:
+        return 0, ""
+    n = 0
+    last_reply = ""
+    rows = [h for h in (history or []) if isinstance(h, dict)]
+    for i, h in enumerate(rows):
+        if h.get("role") == "user" and norm(h.get("content")) == t:
+            n += 1
+            for nxt in rows[i + 1 :]:
+                if nxt.get("role") == "assistant":
+                    last_reply = str(nxt.get("content") or "")
+                    break
+    if rows and rows[-1].get("role") == "assistant" and not last_reply:
+        last_reply = str(rows[-1].get("content") or "")
+    return n, last_reply[:80]
+
+
+def is_scolded(text: str) -> bool:
+    """他是不是在凶她/骂她（这一轮不该发表情暗号）。"""
+    s = str(text or "")
+    if not s:
+        return False
+    if not any(w in s for w in _SCOLD_WORDS):
+        return False
+    return any(w in s for w in ("你", "人家"))
+
+
 def first_sticker_code(text: str) -> str | None:
     """取出文本里第一个表情暗号，例如 '好耶[happy]' -> '[happy]'。"""
     match = re.search(r"\[([a-zA-Z_][a-zA-Z_ ]{0,19})\]", text or "")
@@ -600,6 +733,36 @@ def _cold_rewrite(text: str) -> str:
         return out or src
     except Exception:
         return src
+
+
+_TAIL_ASK = re.compile(
+    r"(好不好|怎么样呢|对吧|你(呢|那边呢|觉得呢)|还是想.{0,10}(说说|聊天|陪)|要不)"
+)
+
+
+def trim_tail_question(text: str) -> str:
+    """去掉尾巴上那种"纯粹为了发球"的问句。
+
+    只处理**最后一句**：如果它以问号结尾、而且属于软性发球（好不好／你呢／
+    想让人家陪还是想说说／要不…），就整句删掉。
+    真正的问题（"你现在一个人吗？"）不动。
+    """
+    s = str(text or "").rstrip()
+    if not s.endswith(("？", "?")):
+        return s
+    # 切出最后一句（含标点）
+    idx = max(s.rfind("。"), s.rfind("！"), s.rfind("\n"))
+    last = s[idx + 1 :].strip() if idx >= 0 else s.strip()
+    if not last.endswith(("？", "?")):
+        return s
+    if not _TAIL_ASK.search(last):
+        return s
+    if len(last) < 3:
+        return s
+    head = s[: idx + 1].rstrip() if idx >= 0 else ""
+    if len(head) < 8:
+        return s          # 删完就没话了 → 留着
+    return head
 
 
 def ensure_sticker(text: str, task: str = "") -> str:
@@ -782,7 +945,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             try:
                 _resp = client.chat.completions.create(
                     model=MODEL,
-                    messages=[{"role": "user", "content": _user_content(prompt, image)}],
+                    messages=_messages_for(prompt, image),
                     temperature=0.4,
                     stream=True,
                     timeout=_timeout,
@@ -818,7 +981,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             try:
                 _resp2 = client.chat.completions.create(
                     model=MODEL,
-                    messages=[{"role": "user", "content": _user_content(prompt, image)}],
+                    messages=_messages_for(prompt, image),
                     temperature=0.4,
                     stream=True,
                     timeout=_timeout,
@@ -882,6 +1045,34 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             yield draft_answer
         else:
             yield APOLOGY_TEMPLATE
+
+
+# ---------------- 出口改写留痕 ----------------
+# 出口那一节有 8 道改写，以前只有 2 道在 trace 里留名，于是"终稿为什么长这样"
+# 没法回答。这里只负责**记账**，一个字都不改：判断有没有变，变了多少。
+def _make_stage_log():
+    """返回 (stages, stage)。stages 直接塞进 output_pipeline 事件。"""
+    stages: list[dict] = []
+
+    def stage(name: str, before: str, after: str, why: str = "", skip: bool = False) -> str:
+        try:
+            before = before or ""
+            after = after if isinstance(after, str) else before
+            stages.append(
+                {
+                    "s": name,
+                    "skip": bool(skip),
+                    "hit": (not skip) and before != after,
+                    "before": len(before),
+                    "after": len(after),
+                    "why": why,
+                }
+            )
+        except Exception:
+            pass
+        return after
+
+    return stages, stage
 
 
 # ---------------- 设定类回答的清理 ----------------
@@ -1109,6 +1300,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     owner = owner or None
     _OWNER_VAR.set(owner or "local")   # 让工具（比如抽签）知道这一轮是谁
 
+    # 让本轮所有日志（含别的模块直接写的）都自动带上会话/归属；
+    # _dump_ctx 顺手记下"这一轮她看到过什么"，出口落盘时用。
+    try:
+        trace_log.bind_turn(turn_id, session_id=session_id, owner=owner)
+    except Exception:
+        pass
+    _dump_ctx: dict = {}
+
     # 群里会把上下文拼在同一段文字里；上传文件会把正文拼在后面。
     # 判定只看"真正对他说的那句话"，不看上下文、也不看文件正文。
     _TASK_CORE = task or ""
@@ -1124,6 +1323,56 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         pass
     task_full = task or ""
     task = _TASK_CORE or task_full
+
+    # 危机：分级处理
+    #   danger（已经在做危险的事）→ 硬拦截，固定文案，分两段慢慢发
+    #   risk（只是在说念头）    → 不硬拦，把"怎么接"交给她自己说
+    try:
+        import crisis as _crisis
+
+        _kind = _crisis.classify(task)
+
+        # 上一轮他说了念头，这一轮确认"一个人/不安全" → 升级成硬拦截
+        if not _kind:
+            try:
+                import crisis_state as _cs
+
+                if _cs.pending(owner or "local") and _crisis.is_confirm(task):
+                    _kind = "danger"
+                    _cs.clear(owner or "local")
+            except Exception:
+                pass
+
+        if _kind == "danger":
+            _p1, _p2 = _crisis.parts()
+
+            def _slow():
+                yield _p1
+                time.sleep(1.2)
+                yield "\n\n" + _p2
+
+            trace_log.log_event({"event": "crisis", "kind": "danger"}, turn_id=turn_id)
+            return {
+                "answer_stream": _slow(),
+                "trace": [{"step": "crisis", "event": "crisis", "kind": "danger"}],
+                "status": "crisis",
+                "turn_id": turn_id,
+                "crisis": "danger",
+            }
+
+        if _kind == "risk":
+            try:
+                import crisis_state as _cs2
+
+                _cs2.set_pending(owner or "local")
+            except Exception:
+                pass
+            _task_for_prompt_extra = _crisis.RISK_HINT
+            task = task  # 保持原样，提示稍后拼进 _task_for_prompt
+            _crisis_risk_hint = _task_for_prompt_extra
+    except Exception:
+        _crisis_risk_hint = ""
+
     try:
         trace_log.log_event(
             {
@@ -1133,6 +1382,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             },
             turn_id=turn_id,
         )
+    except Exception:
+        pass
+
+    # 余冷每轮走一格（走满两轮自己散）
+    try:
+        import cold_mood as _cm3
+
+        _cm3.tick(owner or "local")
     except Exception:
         pass
 
@@ -1425,6 +1682,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 "event": "retrieval",
                 "memory_hits": retrieval.get("memory_hits", 0),
                 "lore_hits": retrieval.get("lore_hits", 0),
+                # 另外六类命中以前根本没进日志 —— 她这轮"回想"了多少，看这一组才看得见
+                "recollection_hits": retrieval.get("recollection_hits", 0),
+                "opinion_hits": retrieval.get("opinion_hits", 0),
+                "lines_hits": retrieval.get("lines_hits", 0),
+                "principle_hits": retrieval.get("principle_hits", 0),
+                "reading_hits": retrieval.get("reading_hits", 0),
+                "book_hits": retrieval.get("book_hits", 0),
                 "scoped": retrieval.get("scoped", False),
                 "query": (retrieval.get("query") or "")[:80],
                 "error": retrieval.get("error"),
@@ -1464,6 +1728,33 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             _task_for_prompt = task_full if task_full else task
             if locals().get("_ly_hint"):
                 _task_for_prompt = _task_for_prompt + _ly_hint
+            # 追问：他还在问刚才那件事 → 换一件没说的说，别重复
+            try:
+                _t = str(task or "")
+                _follow = len(_t) <= 24 and any(
+                    w in _t for w in ("再讲", "还有", "继续", "多说", "讲一点", "再一点", "再说")
+                )
+                if _follow and (((locals().get("retrieval") or {}).get("lore") or "").strip()):
+                    _task_for_prompt += (
+                        "\\n\\n【提示】他还在问同一件事。**换一件你刚没说的说**，"
+                        "而且**只能从 <lore> 写到的这几件里选**：庭院、麦穗、笛哨、七个小妖精、"
+                        "名字的由来（众神的哀伤/哀怜）。不要把刚才那件再说一遍，"
+                        "也**不要添 <lore> 里没有的东西**（窗、箱子、风铃、花草这类都不许编）。"
+                    )
+            except Exception:
+                pass
+
+            # 这轮问到设定了：只按 lore 说，别补细节
+            try:
+                _lore_hit = bool(((locals().get("retrieval") or {}).get("lore") or "").strip())
+                if _lore_hit:
+                    _task_for_prompt += (
+                        "\n\n【提示】这一轮在问设定。<lore> 里写到了的，就照着说"
+                        "（田野、红叶、秋千这类小细节**可以正常讲**，别缩成“记不清”）；只有它没写到的，才说记不清，别自己补；**也不要用比喻去解释世界结构**（“它是一棵大树”这种不算讲过，算编）。"
+                        "它写明的「不可以说」也要照办（比如不能说「长满水晶花」）。"
+                    )
+            except Exception:
+                pass
             if locals().get("_group_sing_note"):
                 _task_for_prompt = _task_for_prompt + _group_sing_note
             # 记忆冲突：这一轮必须先问一句（放在最显眼的位置）
@@ -1577,17 +1868,97 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     "· 可以轻轻问一句：想让人家陪着，还是想说说\n"
                 )
 
+            # 危机念头：给她怎么接的提示（不是固定台词）
+            try:
+                if _crisis_risk_hint:
+                    _task_for_prompt += _crisis_risk_hint
+            except Exception:
+                pass
+
+            # 他只发了个表情/暗号：别自己起话题、别进歌里
+            try:
+                import re as _re_bare
+
+                if _re_bare.fullmatch(r"[\s\[【（(]*[A-Za-z_]{2,12}[\s\]】）)]*", task or ""):
+                    _task_for_prompt += (
+                        "\n\n【提示】他只发了一个表情暗号，没有别的话。"
+                        "回应这个表情本身就好（一小句），**不要自己起新话题、不要念歌词、不要唱**。"
+                    )
+            except Exception:
+                pass
+
+            # 她自己最近说过什么：列出来，别重复（“对过去自己说的话的感知”）
+            try:
+                _mine = []
+                for _h in list(history or [])[-8:]:
+                    if isinstance(_h, dict) and _h.get("role") == "assistant":
+                        _s = str(_h.get("content") or "").strip()
+                        _s = _s.split("\n")[0][:36]
+                        if _s and _s not in _mine:
+                            _mine.append(_s)
+                if _mine:
+                    _task_for_prompt += (
+                        "\\n\\n【提示】你刚才已经说过这些："
+                        + " ／ ".join(_mine[-3:])
+                        + "。**别用同样的开头或同样的句子**，换个说法；"
+                        "要接她自己的话茬（比如刚说过在看书，就顺着书说下去）。"
+                    )
+            except Exception:
+                pass
+
+            # 他刚问过同一句：别用同一个开头复读
+            try:
+                _rep_n, _rep_last = repeat_info(task, history)
+                if _rep_n >= 1:
+                    _hint = (
+                        "\\n\\n【提示】这句话他刚问过（第 " + str(_rep_n + 1) + " 次）。"
+                        "**别用刚才那个开头**，也别整句重复。"
+                    )
+                    if _rep_last:
+                        _hint += "你上一轮说的是：「" + _rep_last + "」——换一个说法、换一个动作接。"
+                    _task_for_prompt += _hint
+            except Exception:
+                pass
+
+            # 他在凶她：这一轮不要发表情暗号
+            try:
+                if task and is_scolded(task):
+                    _task_for_prompt += (
+                        "\\n\\n【提示】这一轮他在凶你、说难听的话。"
+                        "**不要发表情暗号**，也别嬉皮笑脸；可以短、可以退一步，"
+                        "但不要反击，也不用讨好。"
+                    )
+            except Exception:
+                pass
+
             # 访客说"我喜欢…" → 那个"我"是他，不是她自己
             try:
                 import re as _re_g
                 import guest_mode as _gm_g
 
                 if task and _gm_g.is_guest(owner or "local") and _re_g.search(r"我(最)?(喜欢|爱|讨厌|叫|是)", task):
-                    _task_for_prompt += (
-                        "\\n\\n【提示】这句话里的「我」是**对方**（一个陌生人），不是你。"
-                        "你并不知道他的喜好或名字；如果他在问自己的事，就说「人家还不知道呀」或自然问一句，"
-                        "**不要把你的喜好、口味、名字当成他的答案**。"
-                    )
+                    # 先看他自己说过没有：有就按记的说，别一律"不知道"
+                    _known_guest = []
+                    try:
+                        from session_store import store as _gs
+
+                        _known_guest = _gs.list_facts(owner or "local", limit=6) or []
+                    except Exception:
+                        _known_guest = []
+                    if _known_guest:
+                        _task_for_prompt += (
+                            "\n\n【提示】这句话里的「我」是**对方**，不是你。"
+                            "他告诉过你的事都记在 <partner_facts> 里了——"
+                            "**先去那里查，查到了就照实说**（比如他的称呼、喜欢的东西）；"
+                            "只有那里没有的，才说「人家还不知道呀」或自然问一句。"
+                            "**不要把你的喜好、口味、名字当成他的答案**。"
+                        )
+                    else:
+                        _task_for_prompt += (
+                            "\n\n【提示】这句话里的「我」是**对方**（一个陌生人），不是你。"
+                            "你并不知道他的喜好或名字；如果他在问自己的事，就说「人家还不知道呀」或自然问一句，"
+                            "**不要把你的喜好、口味、名字当成他的答案**。"
+                        )
             except Exception:
                 pass
 
@@ -1832,6 +2203,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 memory_scope=memory_scope,
                 owner=owner,
             )
+            _dump_ctx["prompt"] = prompt   # 只留最后一轮的（出口落盘时取指纹）
             step_started = time.time()
 
             try:
@@ -1879,6 +2251,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             # 她在这轮里"顺手记下"的、关于伙伴的稳定事实 → 落进 facts 表
             if not _NO_WRITE:
                 _learn_facts(decision, owner=owner, turn_id=turn_id, record=record, task=task or "")
+
+            if isinstance(decision, dict) and decision.get("cold"):
+                _cold_flag = True
+                try:
+                    import cold_mood as _cm2
+
+                    _cm2.set_cold(owner or "local", task or "")
+                except Exception:
+                    pass
 
             kind, tool_name, args, answer = _normalize_decision(decision)
 
@@ -2011,7 +2392,50 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 state["status"] = "unknown_decision"
                 break
 
+        _cold_flag = bool(locals().get("_cold_flag", False))
         # ---------- 输出阶段 ----------
+        # 设定禁忌：她自己知道不能说长满水晶花，但偶尔还会说出来
+        try:
+            if final_answer and ("长满水晶花" in final_answer or "水晶花是故乡" in final_answer):
+                final_answer = (
+                    final_answer.replace("长满水晶花", "有田野和红叶")
+                    .replace("水晶花是故乡的象征", "水晶花只是人家讲的故事里的花")
+                )
+                record({"event": "lore_forbidden_fix"})
+        except Exception:
+            pass
+
+        # 那句一辈子只说一次的话：说出口就永久记下，以后再不给
+        try:
+            if final_answer:
+                import her_gift_line as _gl2
+
+                if _gl2.LINE in final_answer or "或许都是自己心里的那道漪涟" in final_answer:
+                    _gl2.mark_used(final_answer)
+                    record({"event": "gift_line_used"})
+        except Exception:
+            pass
+
+        # 尾巴上的你呢？/好不好？这类纯发球句：所有输出路径都过一遍
+        try:
+            if final_answer:
+                _t2 = trim_tail_question(final_answer)
+                if _t2 != final_answer:
+                    record({"event": "tail_question_trimmed"})
+                    final_answer = _t2
+        except Exception:
+            pass
+
+        # 空话兜底：只有抽象词、没有一个具体东西的句子，让她落一次地
+        try:
+            if final_answer:
+                import density as _dns
+
+                if _dns.is_abstract(final_answer):
+                    final_answer = _dns.fix(final_answer)
+                    record({"event": "density_fix"})
+        except Exception:
+            pass
         # 情感类：不再二次润色 —— 草稿本身更真，润色容易变成套话
         if (_emo_early or _sting_now) and final_answer:
             record({"event": "output_mode", "mode": "emotion_draft", "chars": len(final_answer)})
@@ -2068,10 +2492,25 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             "chars": len(final_answer),
                         }
                     )
-                    # 她在冷的时候不补暗号（补一个 [happy] 会把冷感一秒破掉）
-                    answer_stream = _single_stream(
-                        final_answer if _sting_now else ensure_sticker(final_answer, task)
-                    )
+                    # 冷的时候、被凶的时候都不补暗号
+                    # （补一个 [happy] 会把冷感一秒破掉；被骂还发表情更怪）
+                    # 关键词只是快路；真正判断是模型自己在 JSON 里标的 cold
+                    _cold_now = bool(_cold_flag) or is_scolded(task)
+                    if _cold_now and not _sting_now:
+                        record({"event": "cold_turn"})
+                    # 尾巴上的你呢？这类发球句，尽量去掉（减少压迫感）
+                    _trimmed = trim_tail_question(final_answer)
+                    if _trimmed != final_answer:
+                        record({"event": "tail_question_trimmed"})
+                        final_answer = _trimmed
+                    _no_sticker = _sting_now or _cold_now
+                    _out = final_answer
+                    if _cold_now:
+                        import re as _re_s
+
+                        _out = _re_s.sub(r"\\[[a-z_]+\\]", "", _out).strip()
+                        record({"event": "sticker_suppressed", "reason": "scolded"})
+                    answer_stream = _single_stream(_out if _no_sticker else ensure_sticker(_out, task))
         else:
             record({"event": "output_mode", "mode": "polish_from_observations"})
             answer_stream = generate_xilian_reply(
@@ -2084,6 +2523,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 "status": state["status"],
                 "steps": state["steps"],
                 "tools_called": len(seen_calls),
+                "heavy": (retrieval or {}).get("heavy") or None,
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
         )
@@ -2265,13 +2705,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 _out = "".join(str(x) for x in answer_stream)
             except Exception:
                 _out = ""
+            # 出口这一节：8 道改写，每道都记一笔（stage 只记账，不改内容）
+            _raw_out = _out
+            _stages, _stage = _make_stage_log()
             # ① 模糊伤情：去掉报警类句子
             try:
                 import care_tier as _ct4
 
                 if _ct4.danger_level(task or "") == "ambiguous":
                     _sents = [s for s in _ct4._sentences(_out) if not _ct4.EMERGENCY_PAT.search(s)]
-                    _out = "".join(_sents).strip() or _out
+                    _out = _stage("care_trim", _out, "".join(_sents).strip() or _out, "模糊伤情·删报警句")
+                else:
+                    _stage("care_trim", _out, _out, "病句：伤情不是 ambiguous", skip=True)
             except Exception:
                 pass
             # ② 歌词/引文：编造就拦
@@ -2279,13 +2724,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 import lyric_guard as _lg2
 
                 if any(w in (task or "") for w in ("歌词", "那句", "原句", "引号", "怎么唱", "下一句", "唱")):
-                    _out = _lg2.guard(task, _out)
+                    _out = _stage("lyric_guard", _out, _lg2.guard(task, _out), "歌词/引文编造拦截")
+                else:
+                    _stage("lyric_guard", _out, _out, "没问歌词", skip=True)
             except Exception:
                 pass
             # ③ 访客/群聊：去掉私事
             try:
                 if _guest_flag or _in_group:
-                    _out = _gm2.scrub_answer(_out)
+                    _out = _stage("guest_scrub", _out, _gm2.scrub_answer(_out), "访客/群聊脱敏")
+                else:
+                    _stage("guest_scrub", _out, _out, "不是访客/群聊", skip=True)
             except Exception:
                 pass
             # ④ 来历：清掉"想念/记得"这类越界说法
@@ -2294,7 +2743,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     w in (task or "")
                     for w in ("来历", "你是谁", "以前", "过去", "故事里", "设定", "无漏净子", "德谬歌")
                 ):
-                    _out = _clean_lore_answer(_out, task)
+                    _out = _stage("lore_clean", _out, _clean_lore_answer(_out, task), "问来历·删元信息·截 150 字")
+                else:
+                    _stage("lore_clean", _out, _out, "没问来历", skip=True)
             except Exception:
                 pass
             # ⑤ 政治：弱表态就换中性
@@ -2303,8 +2754,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     import safety as _sf2
 
                     if _sf2.has_stance(_out):
-                        trace.append({"event": "political_block", "level": "weak_replaced"})
-                        _out = _sf2.deflect()
+                        _out = _stage("political", _out, _sf2.deflect(), "弱表态→中性")
+                        record({"event": "political_block", "level": "weak_replaced"})
+                    else:
+                        _stage("political", _out, _out, "政治话题但没有表态", skip=True)
+                else:
+                    _stage("political", _out, _out, "不是政治话题", skip=True)
             except Exception:
                 pass
             # ⑥ "下两句"兜底
@@ -2315,7 +2770,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     import random as _rnd3
 
                     _lead = _rnd3.choice(["接着是——", "接下来是——", "后面是——"])
-                    _out = _lead + "「" + "」「".join(_pending_next_lines) + "」♪"
+                    _out = _stage(
+                        "next_lines",
+                        _out,
+                        _lead + "「" + "」「".join(_pending_next_lines) + "」♪",
+                        "她没接上，脚本替她补引文",
+                    )
+                else:
+                    _stage("next_lines", _out, _out, "没有待补的下两句", skip=True)
             except Exception:
                 pass
             # 第 3 档起：句子还太软就改冷（她底色太温柔，光靠提示词压不住）
@@ -2323,7 +2785,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 if _spicy_lv >= 2 and _out:
                     _soft = sum(1 for w in ("呀", "啦", "哦", "嘛", "呢") if w in _out)
                     if _soft >= 2 and len(_out) > 18:
-                        _out = _cold_rewrite(_out)
+                        _out = _stage(
+                            "cold_rewrite",
+                            _out,
+                            _cold_rewrite(_out),
+                            f"第 {_spicy_lv} 档·软语气词 ×{_soft}",
+                        )
+                    else:
+                        _stage("cold_rewrite", _out, _out, f"第 {_spicy_lv} 档但不够软", skip=True)
+                else:
+                    _stage("cold_rewrite", _out, _out, "没到第 2 档", skip=True)
             except Exception:
                 pass
             # 歌词核对：她引用的话必须和库里一字不差；有出入就用库里的原文
@@ -2337,10 +2808,58 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     if _quotes and _db:
                         _bad = [q.strip() for q in _quotes if q.strip() not in _db]
                         if _bad:
-                            _out = locals().get("_ans_ly") or _out
-                            trace.append({"event": "lyrics_fixup", "n": len(_bad)})
+                            _out = _stage(
+                                "lyrics_fixup",
+                                _out,
+                                locals().get("_ans_ly") or _out,
+                                f"引文与库不符 ×{len(_bad)}·换回原文",
+                            )
+                            record({"event": "lyrics_fixup", "n": len(_bad)})
+                        else:
+                            _stage("lyrics_fixup", _out, _out, "引文与库一致", skip=True)
+                    else:
+                        _stage("lyrics_fixup", _out, _out, "没有引号内容", skip=True)
+                else:
+                    _stage("lyrics_fixup", _out, _out, "这一轮没给歌词提示", skip=True)
             except Exception:
                 pass
+
+            # 记账：这一轮 8 道里，哪几道真的动了手
+            try:
+                record(
+                    {
+                        "event": "output_pipeline",
+                        "mode": "buffer",
+                        "original_chars": len(_raw_out),
+                        "final_chars": len(_out),
+                        "hits": [s["s"] for s in _stages if s.get("hit")],
+                        "stages": _stages,
+                    }
+                )
+            except Exception:
+                pass
+
+            # 三段对照落盘（抽样；改动幅度大或解析失败时强制落）
+            try:
+                import turn_dump as _td
+
+                _big = len(_raw_out) and abs(len(_out) - len(_raw_out)) >= max(
+                    20, int(0.4 * len(_raw_out))
+                )
+                _td.maybe_dump(
+                    turn_id,
+                    prompt=_dump_ctx.get("prompt") or "",
+                    draft=locals().get("final_answer") or "",
+                    final=_out,
+                    stages=_stages,
+                    session_id=session_id,
+                    owner=owner,
+                    mode_name="buffer",
+                    force=bool(_big or state.get("status") in ("parse_failed",)),
+                )
+            except Exception:
+                pass
+
             answer_stream = _single_stream(_out)
 
         # 读完提问：她真的问了（有问号且提到书）才算问过；不阻塞流式

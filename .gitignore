@@ -69,3 +69,10 @@ _tmpbase.db
 
 # ===== 分析/重构工作区 =====
 _analysis/
+# ===== 备份与临时（2026-11-06 补）=====
+.env.bak*
+backup_*/
+*.wiped
+sessions.db.*
+chroma_db.wiped/
+recover_*/

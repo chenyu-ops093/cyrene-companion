@@ -55,7 +55,15 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
             continue
         old = cur.get(key, "")
         if old and old != val:
-            if fact_conflict.is_confirmation(owner, key, val, turn_id or ""):
+            _pend = fact_conflict.get(owner) or {}
+            # 已经问过他一次了，他还坚持这个说法 → 当成确认，直接改
+            if (
+                _pend.get("key") == key
+                and _pend.get("new") == val
+                and int(_pend.get("asked") or 0) >= 1
+            ):
+                fact_conflict.clear(owner)
+            elif fact_conflict.is_confirmation(owner, key, val, turn_id or ""):
                 fact_conflict.clear(owner)
             else:
                 fact_conflict.set_pending(owner, key, old, val, turn_id or "")

@@ -804,6 +804,18 @@ class SessionStore:
         """这个会话是否属于该用户（多用户隔离的入口校验）。"""
         return self.session_exists(session_id, owner=owner)
 
+    def owner_of(self, session_id: str | None) -> str:
+        """这个会话属于谁（查不到就当 local）。"""
+        if not session_id:
+            return "local"
+        try:
+            rows = self._rows("SELECT owner FROM sessions WHERE id = ? LIMIT 1", (session_id,))
+        except Exception:
+            return "local"
+        if not rows:
+            return "local"
+        return str(rows[0].get("owner") or "local")
+
     def create_session(
         self,
         title: str | None = None,
@@ -919,6 +931,15 @@ class SessionStore:
             (session_id, role, content or "", turn_id, client_id, image_url, created_at or _now()),
         )
         self.touch_session(session_id)
+        # 她说的话里带情绪暗号（[love]/[comfort]/[smitten]/[like]）→ 收进"重话抽屉"。
+        # 这一步故意放在存消息的必经之路上：电脑版、手机版、QQ 桥、主动关心，一处都不漏。
+        if role == "assistant":
+            try:
+                import heavy as _heavy
+
+                _heavy.note(content or "", session_id=session_id, owner=self.owner_of(session_id))
+            except Exception:
+                pass
         return int(rowid or 0)
 
     # ---------------- 幂等（防止"自动重试"导致重复消息） ----------------

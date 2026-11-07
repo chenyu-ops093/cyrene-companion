@@ -104,12 +104,19 @@ def find_by_line(text: str) -> tuple[str, int, str] | None:
     q = _norm(text)
     if len(q) < 4:
         return None
+    # 短输入（表情暗号、单个词）不做模糊匹配：
+    # 之前 【love】 靠双字重合撞上了英文歌词里的 Love，直接把整首歌注入进去
+    _short = len(q) < 6
     best = None
     for k, meta in (_index().get("songs") or {}).items():
         for lang in (meta.get("langs") or ["zh"]):
             for i, line in enumerate(_lines(k, lang)):
                 nl = _norm(line)
                 if not nl:
+                    continue
+                # 短输入（表情暗号、单个词）：只有"整行相等"才算命中。
+                # 之前 【love】 里的 love 是英文歌词某行的子串，直接把整首歌注入了
+                if _short and q != nl:
                     continue
                 # 用户那句话包含这一行，或这一行包含用户那句话
                 if nl in q or (len(q) >= 4 and q in nl):

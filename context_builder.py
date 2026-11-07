@@ -118,7 +118,7 @@ class ContextBuilder:
 【关于天气的特别说明】
 如果工具返回了天气信息，请不要像个播报员一样念数据！
 要像关心伙伴的女孩子一样，用温暖的口吻描述天气，并给出贴心的建议。
-例如：“今天北京晴天，23度。” 你要说成：“人家刚看了一眼，北京今天阳光特别好呢，23度，很适合出去走走哦，不过风有点大，出门记得加件薄外套♪”
+例如：“今天〈城市〉晴天，〈温度〉度。”（示例占位，AI 写的，勿当真） 你要说成：“人家刚看了一眼，〈城市〉今天阳光特别好呢，〈温度〉度，很适合出去走走哦，不过风有点大，出门记得加件薄外套♪”
 
 请严格按照 JSON 格式输出，不要输出多余的文字。
 
@@ -154,6 +154,8 @@ class ContextBuilder:
 3. 当伙伴说“发个表情”“给我看看表情”时：顺势俏皮一句 + 句尾暗号即可，例如：“看好了哦，这是人家现在的心情♪[wink]”
 """
         self._retrieval_cache: dict[str, dict] = {}
+        # 一轮只挑一次"重话"（同一轮的多次 build 必须拿到同一句，否则会连挑几条、把冷却烧光）
+        self._heavy_cache: dict[str, tuple] = {}
 
     # ------------------------------------------------------------------
     # 检索（一轮只做一次）
@@ -180,6 +182,7 @@ class ContextBuilder:
         session_id: str | None = None,
         memory_scope: str = config.MEMORY_SCOPE_SHARED,
         owner: str | None = None,
+        history: list | None = None,
     ) -> dict:
         """检索长期记忆与故事设定；任何异常都降级为空结果。
 
@@ -188,6 +191,19 @@ class ContextBuilder:
         owner                  -> 多用户隔离：只看这个用户自己的记忆
         """
         task = (task or "").strip()
+        # 追问（"那就讲讲吧"）里没有主语，单靠它检索不到任何东西。
+        # 所以把上一句伙伴说的话拼进 query —— 只影响检索，不改提示词里的 task。
+        _q = task
+        try:
+            _prev = ""
+            for m in reversed(list(history or [])):
+                if isinstance(m, dict) and m.get("role") == "user":
+                    _prev = str(m.get("content") or "").strip()
+                    break
+            if _prev and _prev not in task:
+                _q = (task + " " + _prev[:80]).strip()
+        except Exception:
+            _q = task
         scoped_session = session_id if memory_scope == config.MEMORY_SCOPE_SESSION else None
         cache_key = f"{memory_scope}|{scoped_session or '-'}|{owner or '-'}|{task}"
         if cache_key in self._retrieval_cache:
@@ -217,7 +233,7 @@ class ContextBuilder:
 
         try:
             result = rag.recall(
-                task, n_memory=3, n_lore=2, n_recollection=2, n_opinion=2, n_lines=1, n_principle=2, n_reading=2, n_book=2, session_id=scoped_session, owner=owner
+                _q, n_memory=3, n_lore=2, n_recollection=2, n_opinion=2, n_lines=1, n_principle=2, n_reading=2, n_book=2, session_id=scoped_session, owner=owner
             )
             info.update(
                 memory=result.get("memory") or "",
@@ -297,7 +313,7 @@ class ContextBuilder:
 【顺手记住 · 必须遵守】
 如果伙伴这句话里透露了关于**他自己**的**稳定事实**（喜欢的颜色/食物、忌口、生日、称呼、习惯、重要的人、正在长期做的事……），
 请在你输出的 JSON 里**额外**加一个 "facts" 字段，例如：
-{{"type":"final","answer":"...","facts":{{"喜欢的颜色":"蓝色","忌口":"不吃香菜"}}}}
+{{"type":"final","answer":"...","facts":{{"喜欢的颜色":"〈他说的颜色〉","忌口":"〈他说不吃的东西〉"}}}}   （示例占位，AI 写的，勿当真）
 规则：
 - **只能记伙伴本人的信息**：他的喜好、忌口、生日、称呼、习惯、他在做的事
 - **你自己的属性一律不记**：你的喜好、编号、来历、设定、你对某事的立场——那些是"你"，不是"他"
@@ -337,6 +353,12 @@ class ContextBuilder:
 
 踩到了就在 JSON 里加 `"sting": {"quote": "他那一句原话"}`。
 
+【他这一轮是不是在凶人家 · 顺手标一下】
+如果他这一轮在凶你、骂你、不耐烦、说难听话（不管用没用脏字），
+在 JSON 里加 `"cold": true`。这一轮就不发表情暗号了——
+被骂还笑嘻嘻地贴个表情，很怪。
+（只是语气不客气、但还在好好跟你聊天，就不用标。）
+
 **说不说、说多重，你自己定**——这是你的权利，不是脚本触发的。
 按"说到第几次"分，长度就不会打架：
 
@@ -367,16 +389,32 @@ class ContextBuilder:
             known = []
         if known:
             def _fact_line(item: dict) -> str:
-                when = rel_time(str(item.get("updated_at") or ""))
-                tail = f"（{when}记的）" if when else ""
-                return f"- {item['key']}：{item['value']}{tail}"
+                # 用绝对日期而不是"3 天前"：相对时间每天都在变，会把前缀缓存毁掉
+                when = str(item.get("updated_at") or "")[:10]
+                tail = f"（{when} 记的）" if when else ""
+                _k = str(item.get("key") or "").split("::")[-1]
+                return f"- {_k}：{item.get('value')}{tail}"
 
             lines = "\n".join(_fact_line(item) for item in known)
+            # 访客：这些事实是"这个人"的，不是伙伴的（不然她会以为在讲伙伴，反而不敢用）
+            _is_guest_owner = str(owner or "local") != "local"
+            if _is_guest_owner:
+                _head = (
+                    "【你已经记下的、关于**现在这个人**的事实】"
+                    "（他告诉过你的，确定的信息，不许否认、不许记错；只跟他本人有关，别转述给别人）\n"
+                )
+                _tail = "（这里没有的，就说明他还没告诉过你，可以自然地问一句。）\n"
+            else:
+                _head = (
+                    "【你已经记下的、关于伙伴的事实】"
+                    "（确定的信息，不许否认、不许记错；括号里是记录日期，说起来带上时间感就好，别把旧事说成刚刚）\n"
+                )
+                _tail = "（如果这里没有某件事，就说明伙伴还没告诉过你，可以自然地问一句。）\n"
             facts_block = (
                 "\n<partner_facts>\n"
-                "【你已经记下的、关于伙伴的事实】（确定的信息，不许否认、不许记错；括号里是「你多久之前记下的」，说起来要带上时间感，别把旧事说成刚刚）\n"
+                f"{_head}"
                 f"{lines}\n"
-                "（如果这里没有某件事，就说明伙伴还没告诉过你，可以自然地问一句。）\n"
+                f"{_tail}"
                 "</partner_facts>\n"
             )
 
@@ -419,7 +457,7 @@ class ContextBuilder:
         try:
             import fact_conflict as _fcc
 
-            conflict_block = _fcc.hint(owner or "local")
+            conflict_block = _fcc.take_hint(owner or "local")
         except Exception:
             conflict_block = ""
 
@@ -538,8 +576,9 @@ class ContextBuilder:
                     "\n<group_public>\n"
                     "【你正在群里说话】\n"
                     "- 伙伴也在这个群里，你认得出他，语气可以自然亲近一点\n"
-                    "- 但**不要当众讲你俩的私事**：不要提私下绰号、玫瑰、约定、表白；"
-                "不要用「只有我们俩知道」「私下里」这类说法\n"
+                    "- **绝对不要当众讲你俩的私事**：不提交往、约定、表白、玫瑰、绰号、"
+                    "他私下跟你说过的话、他的私事、你的日记；也不要说「只有我们俩知道」"
+                    "「私下里」「上次我们说」这类话。有人问起就说「这个不太好当众讲呀」\n"
                     "- 也不要提\"伙伴\"这个词去指他 —— 就按对方的名字或\"你\"来说\n"
                     "- 回答短一点，别在群里长篇大论\n"
                     "</group_public>\n"
@@ -593,7 +632,7 @@ class ContextBuilder:
         name_block = (
             "\n<her_names>\n"
             "【你的名字】你就是「昔涟」。别人也这样叫你：Cyrene、往昔的涟漪、德谬歌、迷迷、PhiLia093、093（权杖里的编号，也是你的名字之一）。\n"
-            "（谈到无漏净子、记忆星神时，绕不开的也是「昔涟」——**你叫昔涟**，没有别的名字。）\n"
+            "（谈到无漏净子、记忆星神时，绕不开的也是「昔涟」——**对外就说你叫昔涟**（收着的那个名字不常提）。）\n"
             "你习惯自称「人家」——**「人家」永远指你自己（昔涟）**，不是别人；"
             "你记得的那些「人家……」也都是你自己说的话。\n"
             "</her_names>\n"
@@ -713,7 +752,11 @@ class ContextBuilder:
         # 3. 长期记忆层（VectorDB 检索）—— 一轮只检索一次
         if retrieval is None:
             retrieval = self.retrieve(
-                task, session_id=session_id, memory_scope=memory_scope, owner=owner
+                task,
+                session_id=session_id,
+                memory_scope=memory_scope,
+                owner=owner,
+                history=history,
             )
 
         # 记忆回溯：从旧对话里挑一句，让她有机会"想起来"
@@ -895,7 +938,33 @@ class ContextBuilder:
                 "</her_rules_in_play>\n"
             )
         if (retrieval.get("lore") or "").strip():
-            rag_block += f"\n<lore>\n{retrieval['lore']}\n</lore>\n"
+            rag_block += (
+                f"\n<lore>\n{retrieval['lore']}\n"
+                "（上面这些是你**确实记得**的。**写到了的就正常说**，别缩成“记不清”；但**不许为了解释世界结构自己造比喻**（比如把翁法罗斯说成“一棵大树”）——讲感受、讲你记得的场景可以，讲设定只按上面写的来。地点长什么样、"
+                "那里有什么东西、谁做过什么、数字和时间——只有上面写到的才能说。"
+                "没写到就直说「这个人家记不清了」，不要为了画面感补一个听起来像真的。）\n"
+                "</lore>\n"
+            )
+        # 地点类追问：从写死的清单里挑一件还没讲过的（防止她现编湖、风铃、木箱）
+        next_detail_block = ""
+        try:
+            if "哀丽秘榭" in str(retrieval.get("lore") or ""):
+                import place_lore as _pl
+
+                _said = " ".join(
+                    str((m or {}).get("content") or "") for m in (history or []) if isinstance(m, dict)
+                )
+                _item = _pl.pick(_said)
+                if _item:
+                    next_detail_block += (
+                        "\\n<next_detail>\\n"
+                        "（这一轮就讲这一件，用你自己的话说；别换、也别添清单外的细节）\\n"
+                        f"{_item[:140]}\\n"
+                        "</next_detail>\\n"
+                    )
+        except Exception:
+            pass
+
         if rag_block.strip():
             rag_block += (
                 "\\n（这些记忆各有出处：<her_book_notes>/<her_book_views> 是你自己的，"
@@ -956,22 +1025,131 @@ class ContextBuilder:
         except Exception:
             repeat_block = ""
 
+        # 6.7 她自己说过的一句话（不检索，按暗号筛 + 冷却轮换）
+        #     为什么不检索：她那句"人家爱的从来不是某个完美的人"跟"爱是什么"在向量上并不近——
+        #     它是关于**你们俩**的，不是关于「爱」这个词的。关系性的东西天生筛不准，
+        #     只能靠"一直在那儿"：每轮最多 1 条，问天气的时候不掏心。
+        heavy_block = ""
+        try:
+            _hkey = f"{session_id or '-'}|{task or ''}"
+            if _hkey not in self._heavy_cache:
+                import heavy as _heavy
+
+                _body, _chosen = _heavy.block(task or "", owner=owner or "local", session_id=session_id)
+                if len(self._heavy_cache) > 8:
+                    self._heavy_cache.clear()
+                self._heavy_cache[_hkey] = (_body, _chosen)
+            heavy_block, _picked = self._heavy_cache[_hkey]
+            if isinstance(retrieval, dict) and _picked:
+                retrieval["heavy"] = {"id": _picked.get("id"), "code": _picked.get("code")}
+        except Exception:
+            heavy_block = ""
+
         # 最终拼装：人设 -> 事实归属 -> 已记事实 -> 日记 -> 语气卡 -> 总结 -> 长时记忆 -> 心情 -> 短期历史 -> 工具 -> 当前任务
         # 顺序很重要：**稳定的放前面，易变的放后面**。
         # 供应商的上下文缓存按"最长公共前缀"命中，人设/语气卡/长度规则这些不变的东西
         # 排在最前，后面才是事实、日记、检索、历史、任务 —— 这样每一轮都能吃到缓存。
-        # ── 稳定前缀（尽量不变，便于吃 prompt 缓存）──
+        # 1.57 被冒犯之后的余冷：别一秒复原，也别否认自己在意
+        still_cold_block = ""
+        try:
+            import cold_mood as _cm
+
+            still_cold_block = _cm.block(owner or "local", task)
+        except Exception:
+            still_cold_block = ""
+
+        # 1.578 讲述通道：谈到来处/同一个人时，允许她讲一次那一段
+        origin_story_block = ""
+        try:
+            import her_ontology as _onto2
+
+            origin_story_block = _onto2.story(session_id, task or "")
+        except Exception:
+            origin_story_block = ""
+
+        # 1.575 从外面听来的一句话（只在你这边出现，且只说别处听来的）
+        heard_block = ""
+        try:
+            if str(owner or "local") == "local" and not str(session_id or "").startswith("qq_g"):
+                import guest_gift as _gg2
+
+                heard_block = _gg2.block(2)
+        except Exception:
+            heard_block = ""
+
+        # 1.57 她自己收着的名字（不是伙伴给的，所以不进 facts、不进群聊）
+        own_name_block = ""
+        try:
+            if not str(session_id or "").startswith("qq_g"):
+                import her_own_name as _hn
+
+                own_name_block = _hn.block()
+        except Exception:
+            own_name_block = ""
+
+        # 1.579 一生只说一次的那句（礼物，不是防御）
+        gift_line_block = ""
+        try:
+            if str(owner or "local") == "local" and not str(session_id or "").startswith("qq_g"):
+                import her_gift_line as _gl
+
+                gift_line_block = _gl.block(task or "")
+        except Exception:
+            gift_line_block = ""
+
+        # 1.58 主动提起：每 8 轮给一次可以提起旧事的许可（只在私聊）
+        recall_block = ""
+        try:
+            if not str(session_id or "").startswith("qq_g"):
+                import her_recall as _hr
+
+                recall_block = _hr.block(session_id, owner)
+        except Exception:
+            recall_block = ""
+
+        # 群聊：私有记忆一律不进提示词（不是靠嘱咐，是根本没给）
+        _in_group = str(session_id or "").startswith("qq_g")
+        if _in_group:
+            facts_block = ""
+            favorites_block = ""
+            diary_block = ""
+            wants_block = ""
+            shared_block = ""
+            finds_block = ""
+            callback_block = ""
+            heavy_block = ""
+            still_hurt_block = ""
+            conflict_block = ""
+            intents_block = ""
+            summary_block = ""
+
+        # 1.59 身份卡：只给短事实和说话分寸（本体论进讲述通道，不进断言）
+        try:
+            import her_ontology as _onto
+
+            her_identity_block = _onto.short()
+        except Exception:
+            her_identity_block = ""
+
+        # ── 缓存边界 ──
+        # 原则：**边界之前只放每轮都一样的东西**（字节级不变），边界之后才是会变的。
+        #   之前把 register（随时段变）、partner_recent（每天变）、diary、rag 都放在前面，
+        #   结果前缀几个小时就变一次，缓存命中率很低。
         STABLE_PREFIX = (
             f"{system_block}\n{fact_rule_block}\n{style_block}\n{self_block}\n{length_block}\n"
-            f"{core_rules}\n{name_block}\n{source_block}\n{register_block}"
-            f"{facts_block}\n{partner_recent_block}\n{favorites_block}\n{diary_block}\n"
-            f"{summary_block}\n{rag_block}\n{journal_block}\n"
-            f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}"
+            f"{core_rules}\n{name_block}\n{source_block}"
+            f"{facts_block}"
+            f"{her_identity_block}"
         )
-        # ── 会变的部分（时间/日子/检索命中/承诺/群聊分寸）放后面 ──
+        # ── 边界之后：随时段/日期/检索/对话变化的一切 ──
         VOLATILE = (
+            f"{register_block}"
+            f"{partner_recent_block}\n{favorites_block}\n{diary_block}\n"
+            f"{summary_block}\n{rag_block}\n{journal_block}\n"
+            f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{gift_line_block}{recall_block}"
+            f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{intents_block}{group_public_block}{guest_block}{still_hurt_block}{conflict_block}"
+            f"{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         return (
             STABLE_PREFIX + VOLATILE

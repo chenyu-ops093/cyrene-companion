@@ -128,6 +128,7 @@
 - `session_store.py` —— 档案柜（对话记录）
 - `summary_manager.py` —— 阶段性总结
 - `chat_service.py` —— "一轮对话"的完整流程（记消息→思考→回答→存记忆）
+- `heavy.py` —— 她的「重话抽屉」：把她自己说过的、带情绪暗号（[love]/[comfort]/[smitten]/[like]）的话收起来，合适的时候**轮换**着让她想起（每轮最多 1 条，不检索）
 - `api/` 文件夹 —— 手机版：接口服务 + 手机网页
 - `launcher/` 文件夹 —— 6 个桌面图标对应的启动脚本
 - `selfcheck.py` / `api_selftest.py` —— 两个"体检程序"（见第 7 章）

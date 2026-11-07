@@ -21,6 +21,36 @@ _MAX_BYTES = 8 * 1024 * 1024
 # 允许测试时替换 trace 文件（selfcheck 用临时文件，不碰真实 trace.jsonl）
 TRACE_PATH = None
 
+# 轮次上下文：turn_id -> {session_id, owner}
+# 为什么需要：全项目有十几处直接调 log_event(...) 只传 turn_id（heavy / boundary /
+# proactive / api …），于是那些行在 trace 里没有 session_id，按会话回看时会漏掉。
+# 这里在每轮开头 bind 一次，写日志时自动补齐 —— 调用方一个字都不用改。
+_TURN_CTX: dict = {}
+_TURN_CTX_MAX = 256
+
+
+def bind_turn(turn_id: str | None, session_id=None, owner=None) -> None:
+    """记住这一轮的会话与归属，后面的 log_event 自动带上（不传也能带上）。"""
+    try:
+        tid = str(turn_id or "")
+        if not tid:
+            return
+        with _LOCK:
+            if len(_TURN_CTX) >= _TURN_CTX_MAX:
+                # 只留最近的一批：轮次上下文只是"补字段"，丢了不影响主流程
+                for key in list(_TURN_CTX.keys())[: _TURN_CTX_MAX // 2]:
+                    _TURN_CTX.pop(key, None)
+            _TURN_CTX[tid] = {"session_id": session_id, "owner": owner}
+    except Exception:
+        pass
+
+
+def turn_ctx(turn_id: str | None) -> dict:
+    try:
+        return dict(_TURN_CTX.get(str(turn_id or "")) or {})
+    except Exception:
+        return {}
+
 
 def _trace_path():
     return TRACE_PATH or config.TRACE_FILE
@@ -56,6 +86,17 @@ def log_event(record: dict, turn_id: str | None = None) -> dict:
             payload["record"] = repr(record)
     except Exception:
         payload["record"] = repr(record)
+
+    # 补齐会话/归属：调用方没传（或传了 None）就从本轮 bind 的记录里取
+    try:
+        if turn_id:
+            ctx = _TURN_CTX.get(str(turn_id)) or {}
+            if not payload.get("session_id") and ctx.get("session_id"):
+                payload["session_id"] = ctx["session_id"]
+            if not payload.get("owner") and ctx.get("owner"):
+                payload["owner"] = ctx["owner"]
+    except Exception:
+        pass
 
     try:
         path = _trace_path()

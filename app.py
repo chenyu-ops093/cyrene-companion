@@ -206,6 +206,44 @@ if _MISSING:
     st.stop()
 # ==========================================================================
 
+
+# ---------- 轨迹里的人话版：出口 8 道改写 ----------
+def render_pipeline(events, key: str = "") -> None:
+    """如果这一轮走了出口改写，先给一张人能读的表，再给原始 JSON。
+
+    为什么要有：原始 trace 里 `stages` 是一串 JSON，扫一眼看不出"哪道动了手"。
+    这里只读不写；没有 output_pipeline 事件就什么都不显示。
+    """
+    try:
+        pipe = None
+        for e in events or []:
+            if e.get("event") == "output_pipeline":
+                pipe = e
+                break
+        if not pipe:
+            return
+        hits = pipe.get("hits") or []
+        st.markdown(
+            f"**出口改写**：原话 {pipe.get('original_chars')} 字 → 终稿 {pipe.get('final_chars')} 字　"
+            + (f"动过手的：`{'` `'.join(hits)}`" if hits else "这一轮一句都没改")
+        )
+        rows = []
+        for s in pipe.get("stages") or []:
+            if s.get("skip"):
+                mark, extra = "·", "跳过"
+            elif s.get("hit"):
+                mark, extra = "✅", f"{s.get('before')} → {s.get('after')} 字"
+            else:
+                mark, extra = "·", "无变化"
+            rows.append(
+                f"| {mark} | `{s.get('s', '?')}` | {extra} | {s.get('why') or ''} |"
+            )
+        if rows:
+            st.markdown("| | 哪一道 | 字数 | 为什么 |\n|---|---|---|---|\n" + "\n".join(rows))
+            st.caption("要连原话全文一起看：`python tools\\why.py --last --full`")
+    except Exception:
+        pass
+
 # 自检通过（进程里都是最新的模块），这时才绑定具体函数名
 maybe_summarize = summary_manager.maybe_summarize
 summaries_count = summary_manager.summaries_count
@@ -1130,6 +1168,7 @@ with st.sidebar:
 
             if last_trace:
                 st.caption(f"turn_id: {turn_label or '?'} · 共 {len(last_trace)} 条事件 · 文件：trace.jsonl")
+                render_pipeline(last_trace, key="side")
                 st.json(last_trace)
             else:
                 st.write("还没有执行记录哦~ 说一句话就会有啦♪")
@@ -1655,6 +1694,7 @@ if prompt:
         # 5. 本轮 trace（页面内 + 侧边栏都可见）
         with st.expander("查看本次执行轨迹 (Trace)", expanded=False):
             st.caption(f"turn_id: {turn_id} · 会话 {session_id} · 已写入 trace.jsonl")
+            render_pipeline(display_trace, key="inline")
             st.json(display_trace)
 
     st.session_state["last_trace"] = display_trace

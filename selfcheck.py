@@ -155,6 +155,47 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("数据: 库里没有测试残留（blue/测试/example/USER_ 这类）")
+def _():
+    import sqlite3
+
+    import config
+
+    BAD = ("blue", "example", "placeholder", "test123", "USER_", "〈", "〉")
+    hits = []
+
+    try:
+        con = sqlite3.connect(str(config.SESSION_DB))
+        cur = con.cursor()
+        cur.execute("SELECT owner, key, value FROM facts")
+        for owner, key, value in cur.fetchall():
+            s = f"{key}={value}"
+            if any(b.lower() in s.lower() for b in BAD):
+                hits.append(f"facts[{owner}] {s[:40]}")
+        cur.execute("SELECT key, value FROM meta")
+        for key, value in cur.fetchall():
+            s = f"{key}={value}"
+            if "test" in s.lower() and "spice:" not in s.lower():
+                continue
+        con.close()
+    except Exception:
+        pass
+
+    try:
+        from memory_rag import rag
+
+        for name, col in (("memory", rag.collection), ("lore", rag.lore_collection)):
+            got = col.get(limit=2000, include=["documents"])
+            for doc in got.get("documents") or []:
+                s = str(doc)
+                if any(b.lower() in s.lower() for b in ("blue", "example", "placeholder")):
+                    hits.append(f"{name}: {s[:40]}")
+    except Exception:
+        pass
+
+    assert not hits, f"发现 {len(hits)} 条可疑残留：{hits[:5]}"
+
+
 @check("长文档: 超 2 万字走分块摘要，而不是硬截断")
 def _():
     import doc_digest as _dd

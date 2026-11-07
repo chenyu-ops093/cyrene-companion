@@ -18,6 +18,7 @@ pytest 没装在这个环境里，而这几条测试的价值不值得为它多�
 | `test_sandbox_memory.py` | 删记忆只动 `test_sandbox_db/`，不碰真实 `chroma_db/` | 离线、免费 |
 | `test_rag.py` | 长期记忆库能打开、公开方法都在（**只读**） | 离线、免费（要下载/加载 embedding 模型） |
 | `test_weather.py` | 和风天气 geo + now 两个接口 | 要网；没配 `QWEATHER_API_KEY` 自动跳过 |
+| `test_heavy.py` | 「重话抽屉」判据：天气/浓词/越界不收，问天气不掏心，轮换与冷却，按人隔离 | 离线、免费（用临时目录，不碰真实 `heavy_lines.json`） |
 
 ## 什么不进这里
 

@@ -24,6 +24,18 @@ SKIP_DIRS = {"__pycache__", ".git", "node_modules", "dist", "_backups",
              "recover_210813", ".venv", "venv", "site-packages"}
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
+# ---------- 先把"自己的输出"锁成 UTF-8（上面那行只管子进程） ----------
+# 真控制台下 Python 走 WriteConsoleW，任何字符都打得出去；但一旦 stdout 被
+# 重定向成文件/管道（`> out.txt`、`| more`、IDE 的 Run 窗口、启动器写日志），
+# 编码会退回本地代码页 cp936，而 ✅ ⚠️ ❌ 不在 cp936 里 —— 第一个勾就
+# UnicodeEncodeError，整份报告连带退出码 1 一起没了，看着像"代码改坏了"。
+# errors="replace" 是最后一道保险：真出意外就退化成 ?，不许整个进程陪葬。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass  # 流被替换过 / 没有 reconfigure：算了，别为了编码把自己崩了
+
 RESULTS: list[tuple[str, str, str]] = []
 
 

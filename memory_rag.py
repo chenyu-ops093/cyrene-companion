@@ -463,7 +463,7 @@ class MemoryRAG:
             # STRICT_MEMORY：先严后松 —— 严的时候宁可不给，也别硬塞不相关的
             _q = _expand_query(query)
             memory_docs = self._query(
-                self.collection, _q, 2, where=where, max_distance=1.05, strict=True
+                self.collection, _q, int(n_memory or 2), where=where, max_distance=1.05, strict=True
             )
             if not memory_docs:
                 # 严格档空手而归 → 放宽一次，只补 1 条，别塞满

@@ -331,6 +331,11 @@ async function showTrace() {
 function describeEvent(event) {
   const time = (event.timestamp || '').slice(-8);
   if (event.event) {
+    if (event.event === 'output_pipeline') {
+      const hits = (event.hits || []).join('、') || '无';
+      return time + '  出口改写  ' + (event.original_chars ?? '?') + '字 → ' +
+             (event.final_chars ?? '?') + '字  动过：' + hits;
+    }
     const extra = [];
     if (event.tool) extra.push('工具=' + event.tool);
     if (event.memory_hits !== undefined) extra.push('记忆命中=' + event.memory_hits + ' 设定=' + event.lore_hits);
