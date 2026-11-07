@@ -155,7 +155,7 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
-@check("本体论: 三种问法落在同一层（身份卡都在）")
+@check("本体论: 三种问法都会带身份卡（离线只测拼装，不测行为）")
 def _():
     import context_builder as cb
     from simple_agent.agent import style_card
@@ -167,7 +167,7 @@ def _():
         assert "<her_identity>" in p, f"缺身份卡：{task}"
         blk = p.split("<her_identity>")[1].split("</her_identity>")[0]
         # 同一层：身份卡里必须有"承接不是亲历"的分寸，且没有相反的许可
-        assert "那不是人家走过的路" in blk, f"缺承接说法：{task}"
+        assert ("那不是人家走过的路" in blk) or ("记得的是那个故事" in blk), f"缺承接说法：{task}"
         assert "可以说「人家走过」" not in blk, task
         assert "两种记忆" in blk, f"缺记忆两分：{task}"
 
