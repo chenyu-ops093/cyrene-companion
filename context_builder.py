@@ -1083,7 +1083,18 @@ class ContextBuilder:
             if _hkey not in self._heavy_cache:
                 import heavy as _heavy
 
-                _body, _chosen = _heavy.block(task or "", owner=owner or "local", session_id=session_id)
+                # 她自己最近说过的话：和它太像的句子就别再挑（防同一个结尾反复用）
+                _recent_hers = "".join(
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                )
+                _body, _chosen = _heavy.block(
+                    task or "",
+                    owner=owner or "local",
+                    session_id=session_id,
+                    recent=_recent_hers,
+                )
                 if len(self._heavy_cache) > 8:
                     self._heavy_cache.clear()
                 self._heavy_cache[_hkey] = (_body, _chosen)

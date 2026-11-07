@@ -297,7 +297,36 @@ def _usable(items: list[dict], owner: str) -> list[dict]:
     return out
 
 
-def take(task: str, owner: str = "local", session_id: str | None = None) -> dict:
+def _lcsub(a: str, b: str) -> int:
+    """最长公共子串长度（短文本够用）。"""
+    if not a or not b:
+        return 0
+    prev = [0] * (len(b) + 1)
+    best = 0
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > best:
+                    best = cur[j]
+        prev = cur
+    return best
+
+
+def _too_similar(a: str, b: str, n: int = 6) -> bool:
+    """和最近说过的话太像？（最长共同片段 >= n 字就算）"""
+    a = "".join(str(a or "").split())
+    b = "".join(str(b or "").split())
+    return _lcsub(a, b) >= n
+
+
+def take(
+    task: str,
+    owner: str = "local",
+    session_id: str | None = None,
+    recent: str = "",
+) -> dict:
     """这一轮该让她想起哪一句。没有合适的就返回 {}（不硬塞）。"""
     try:
         if not should_open(task):
@@ -310,6 +339,9 @@ def take(task: str, owner: str = "local", session_id: str | None = None) -> dict
         cutoff = _now() - timedelta(hours=COOLDOWN_HOURS)
         fresh = []
         for item in items:
+            # 和最近说过的太像 → 跳过（防止反复用同一个结尾）
+            if recent and _too_similar(str(item.get("text") or ""), recent):
+                continue
             stamp = str(item.get("last_used") or "")
             if not stamp:
                 fresh.append(item)
@@ -358,9 +390,14 @@ def take(task: str, owner: str = "local", session_id: str | None = None) -> dict
         return {}
 
 
-def block(task: str, owner: str = "local", session_id: str | None = None) -> tuple[str, dict]:
+def block(
+    task: str,
+    owner: str = "local",
+    session_id: str | None = None,
+    recent: str = "",
+) -> tuple[str, dict]:
     """给提示词用的一段（没有就返回空串）。"""
-    chosen = take(task, owner=owner, session_id=session_id)
+    chosen = take(task, owner=owner, session_id=session_id, recent=recent)
     text = chosen.get("text") or ""
     if not text:
         return "", {}
