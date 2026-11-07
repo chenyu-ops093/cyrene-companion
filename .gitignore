@@ -78,3 +78,6 @@ chroma_db.wiped/
 recover_*/
 # 时间戳备份（2026-11-07 补）
 *.bak-*
+# 临时脚本
+_*tmp*.py
+_tmp_*.py
