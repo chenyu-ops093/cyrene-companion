@@ -81,3 +81,5 @@ recover_*/
 # 临时脚本
 _*tmp*.py
 _tmp_*.py
+# 运行产物
+*.pid
