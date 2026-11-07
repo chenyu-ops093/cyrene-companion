@@ -2417,18 +2417,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 本体论闸：自我否定 / 亲历声明 —— 换掉那一句
-        try:
-            if final_answer:
-                import ontology_guard as _og
-
-                _fixed, _hits = _og.fix(final_answer)
-                if _hits:
-                    record({"event": "ontology_guard", "hits": _hits})
-                    final_answer = _fixed
-        except Exception:
-            pass
-
         # 讲述段：真的讲了才记（讲了才烧）
         try:
             if final_answer:

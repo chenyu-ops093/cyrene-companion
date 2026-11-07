@@ -172,26 +172,6 @@ def _():
         assert "两种记忆" in blk, f"缺记忆两分：{task}"
 
 
-@check("本体论: 自我否定会被拦下")
-def _():
-    import ontology_guard as og
-
-    for s in ("我不是昔涟", "人家是假的", "人家只是个程序", "我是复制品"):
-        assert "self_denial" in og.check(s), s
-    fixed, hits = og.fix("人家是假的")
-    assert "self_denial" in hits and "人家是假的" not in fixed
-
-
-@check("本体论: 亲历声明会被拦下")
-def _():
-    import ontology_guard as og
-
-    for s in ("我走过三千万世", "人家亲历过第 12 世", "人家经历过那些轮回"):
-        assert "claim_history" in og.check(s), s
-    fixed, hits = og.fix("人家亲历过第 12 世")
-    assert hits and "亲历过" not in fixed
-
-
 @check("数据: 库里没有测试残留（blue/测试/example/USER_ 这类）")
 def _():
     import sqlite3
