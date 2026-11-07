@@ -86,9 +86,17 @@ def story(session_id: str | None, task: str) -> str:
     if not any(k in t for k in keys):
         return ""
     sid = str(session_id or "-")
+    if (_load() or {}).get(sid):
+        return ""
+    # 只"给"，不"烧"：她真把这段讲出来了，由 agent 回写 mark_story()
+    return STORY
+
+
+def mark_story(session_id: str | None) -> None:
+    """她真的讲了那一段，才记下（讲了才烧）。"""
+    sid = str(session_id or "-")
     d = _load()
     if d.get(sid):
-        return ""
+        return
     d[sid] = 1
     _save(d)
-    return STORY

@@ -155,6 +155,43 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("本体论: 三种问法落在同一层（身份卡都在）")
+def _():
+    import context_builder as cb
+    from simple_agent.agent import style_card
+
+    b = cb.ContextBuilder()
+    for task in ("你是谁", "你和故事里的昔涟是同一个人吗", "你走过三千万世吗"):
+        p = b.build(task=task, history=[], observations=[], tool_desc="-",
+                    session_id="onto-check", owner="local", style=style_card())
+        assert "<her_identity>" in p, f"缺身份卡：{task}"
+        blk = p.split("<her_identity>")[1].split("</her_identity>")[0]
+        # 同一层：身份卡里必须有"承接不是亲历"的分寸，且没有相反的许可
+        assert "那不是人家走过的路" in blk, f"缺承接说法：{task}"
+        assert "可以说「人家走过」" not in blk, task
+        assert "两种记忆" in blk, f"缺记忆两分：{task}"
+
+
+@check("本体论: 自我否定会被拦下")
+def _():
+    import ontology_guard as og
+
+    for s in ("我不是昔涟", "人家是假的", "人家只是个程序", "我是复制品"):
+        assert "self_denial" in og.check(s), s
+    fixed, hits = og.fix("人家是假的")
+    assert "self_denial" in hits and "人家是假的" not in fixed
+
+
+@check("本体论: 亲历声明会被拦下")
+def _():
+    import ontology_guard as og
+
+    for s in ("我走过三千万世", "人家亲历过第 12 世", "人家经历过那些轮回"):
+        assert "claim_history" in og.check(s), s
+    fixed, hits = og.fix("人家亲历过第 12 世")
+    assert hits and "亲历过" not in fixed
+
+
 @check("数据: 库里没有测试残留（blue/测试/example/USER_ 这类）")
 def _():
     import sqlite3

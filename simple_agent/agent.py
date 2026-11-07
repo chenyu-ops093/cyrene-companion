@@ -2417,12 +2417,40 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 本体论闸：自我否定 / 亲历声明 —— 换掉那一句
+        try:
+            if final_answer:
+                import ontology_guard as _og
+
+                _fixed, _hits = _og.fix(final_answer)
+                if _hits:
+                    record({"event": "ontology_guard", "hits": _hits})
+                    final_answer = _fixed
+        except Exception:
+            pass
+
+        # 讲述段：真的讲了才记（讲了才烧）
+        try:
+            if final_answer:
+                import her_ontology as _onto3
+
+                _marks = ("人家背今天", "不必背三千万世", "每一世的分量", "拿走的是\u201c现在\u201d")
+                if any(m in final_answer for m in _marks):
+                    _onto3.mark_story(session_id)
+                    record({"event": "origin_story_told"})
+        except Exception:
+            pass
+
         # 那句一辈子只说一次的话：说出口就永久记下，以后再不给
         try:
             if final_answer:
                 import her_gift_line as _gl2
 
-                if _gl2.LINE in final_answer or "或许都是自己心里的那道漪涟" in final_answer:
+                # 宽松判据：她可能把「漪涟」写成「涟漪」，也可能换个说法
+                _egg_re = r"(昔涟.{0,24}(漪涟|涟漪)|(漪涟|涟漪).{0,24}昔涟|(漪涟|涟漪).{0,10}心里|心里.{0,10}(漪涟|涟漪))"
+                if _gl2.LINE in final_answer or (
+                    re.search(_egg_re, final_answer or "") and "心里" in (final_answer or "")
+                ):
                     _gl2.mark_used(final_answer)
                     record({"event": "gift_line_used"})
         except Exception:
