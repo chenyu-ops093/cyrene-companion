@@ -1899,6 +1899,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 「太冷了」这类词：他可能是说你冷淡，不是天气
+            try:
+                _t2 = str(task or "")
+                if any(w in _t2 for w in ("太冷", "好冷", "冷淡", "你冷")):
+                    _prev = "".join(
+                        str((h or {}).get("content") or "")
+                        for h in list(history or [])[-4:]
+                        if isinstance(h, dict)
+                    )
+                    if any(w in _prev for w in ("冷淡", "不理", "疏远", "凶", "冷")):
+                        _task_for_prompt += (
+                            "\\n\\n【提示】他说的「冷」是指**你刚才的态度冷淡**，不是天气。"
+                            "别回「多穿点」——那是答错了。要么承认刚才确实淡，要么把话接回来。"
+                        )
+            except Exception:
+                pass
+
             # 口头禅：连着几轮都在用同一个说法
             try:
                 import her_tic as _tic
