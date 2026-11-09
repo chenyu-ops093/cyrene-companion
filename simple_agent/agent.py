@@ -1319,14 +1319,15 @@ def _build_turn_deco(task: str, history, session_id, owner) -> str:
     try:
         import tired as _td
 
-        _td.tick(owner or "local")
+        # 先判再推进：否则第 3 次进来 turns 已是 3，active() 直接清掉 → 只给 2 轮
         _tb = _td.block(owner or "local")
+        _td.tick(owner or "local")
         if _tb:
             parts.append(_tb)
             mood = "tired"
     except Exception:
         pass
-    if mood != "tired":
+    if not mood:   # 冷/倦的时候都不给"形状"限制，她那会儿不需要额外规矩
         try:
             import shape as _sh
 
@@ -1344,6 +1345,12 @@ def _build_turn_deco(task: str, history, session_id, owner) -> str:
                 parts.append(_s2)
         except Exception:
             pass
+    try:
+        import proud as _pr_t
+
+        _pr_t.tick(session_id)   # 每轮都走一格（不然冷却数的是"被夸次数"）
+    except Exception:
+        pass
     if len(parts) < 2:
         try:
             import proud as _pr
