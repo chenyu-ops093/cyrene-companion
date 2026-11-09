@@ -1800,7 +1800,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
         _turn_deco = ""
         try:
-            _turn_deco = _build_turn_deco(task, history, session_id, owner)
+            # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
+            _crisis_now = False
+            try:
+                import crisis as _cr0
+
+                _crisis_now = _cr0.classify(task) in ("danger", "risk")
+            except Exception:
+                _crisis_now = False
+            _turn_deco = "" if _crisis_now else _build_turn_deco(task, history, session_id, owner)
         except Exception:
             _turn_deco = ""
 
