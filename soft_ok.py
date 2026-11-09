@@ -17,7 +17,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "soft_ok_state.json"
-EVERY = 5  # 每 5 轮给一次"可以不肯"的许可
+EVERY = 10  # 每 10 轮给一次"可以不肯"的许可（太频繁会显得莫名冷淡）
 
 
 def _load() -> dict:
