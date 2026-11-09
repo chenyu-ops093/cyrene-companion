@@ -1933,7 +1933,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-            # 每 5 轮给一次"可以不肯"的许可（允许，不是要求）
+            # 被夸了：可以小得意一下（冷/倦时不给，8 轮冷却）
+            try:
+                import proud as _pr
+
+                _task_for_prompt += _pr.block(session_id, task or "")
+            except Exception:
+                pass
+
+            # 每 10 轮给一次"可以不肯"的许可（允许，不是要求）
             try:
                 import soft_ok as _soft
 
@@ -2528,6 +2536,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 if any(m in final_answer for m in _marks):
                     _onto3.mark_story(session_id)
                     record({"event": "origin_story_told"})
+        except Exception:
+            pass
+
+        # 她真的得意了一下 → 进冷却（8 轮内不再给）
+        try:
+            import re as _re_pr
+            import proud as _pr2
+
+            if final_answer and _re_pr.search(r"(那当然|本来就会|人家很厉害|尾巴都要翘|得意|当然啦)", final_answer):
+                _pr2.mark(session_id)
+                record({"event": "proud_marked"})
         except Exception:
             pass
 
