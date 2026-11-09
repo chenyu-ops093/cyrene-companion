@@ -2578,17 +2578,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 她真的得意了一下 → 进冷却（8 轮内不再给）
-        try:
-            import re as _re_pr
-            import proud as _pr2
-
-            if final_answer and _re_pr.search(r"(那当然|本来就会|人家很厉害|尾巴都要翘|得意|当然啦)", final_answer):
-                _pr2.mark(session_id)
-                record({"event": "proud_marked"})
-        except Exception:
-            pass
-
         # 她自己在回答里说了累 → 也进"倦"状态（模型没标时兜底）
         try:
             import re as _re_td

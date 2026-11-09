@@ -1,0 +1,99 @@
+"""四个状态机的频率/优先级回归（纯函数，不调模型）。
+
+为什么要有
+    sting / cold / tired / proud 的计数，我改错过四次：
+    按步不按轮、tick 位置错、mood 漏传、双重 tick。
+    写成测试，以后动这块跑一遍就知道有没有又搞错。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import cold_mood  # noqa: E402
+import tired  # noqa: E402
+
+
+class TiredTest(unittest.TestCase):
+    def setUp(self):
+        Path(tired.STATE).unlink(missing_ok=True)
+        tired.clear("tt")
+
+    def test_three_turns_exactly(self):
+        """说了累 → 正好给 3 轮提示，第 4 轮没有。"""
+        tired.mark("tt")
+        got = []
+        for _ in range(5):
+            got.append(bool(tired.block("tt")))
+            tired.tick("tt")
+        self.assertEqual(got, [True, True, True, False, False], got)
+
+
+class ColdTest(unittest.TestCase):
+    def setUp(self):
+        Path(cold_mood.STATE).unlink(missing_ok=True)
+        cold_mood.clear("cc")
+
+    def test_cold_suppresses_shape(self):
+        """冷着的时候不该再叠一条"形状"限制。"""
+        import simple_agent.agent as A
+
+        cold_mood.set_cold("cc", "你就是个破程序")
+        deco = A._build_turn_deco("你好棒呀", [], "cc-session", "cc")
+        self.assertNotIn("这一轮的形状", deco)
+        cold_mood.clear("cc")
+
+    def test_cold_mood_block_mentions_not_denying(self):
+        cold_mood.set_cold("cc", "垃圾")
+        text = cold_mood.block("cc", "在吗")
+        self.assertIn("不要否认", text)
+        cold_mood.clear("cc")
+
+
+class ProudTest(unittest.TestCase):
+    def setUp(self):
+        import proud
+
+        Path(proud.STATE).unlink(missing_ok=True)
+        self.proud = proud
+
+    def test_every_six_turns_regardless_of_task(self):
+        """许可按轮数给，不看任务里有没有"夸"这个词。"""
+        got = {}
+        for task in ("你太棒了", "在吗"):
+            hits = []
+            for i in range(1, 14):
+                self.proud.tick("s-" + task)
+                if self.proud.block("s-" + task, task):
+                    hits.append(i)
+            got[task] = hits
+        self.assertEqual(got["你太棒了"], [6, 12], got)
+        self.assertEqual(got["在吗"], [6, 12], got)
+
+    def test_no_proud_when_cold_or_tired(self):
+        self.proud.tick("m1")
+        for _ in range(5):
+            self.proud.tick("m1")
+        self.assertTrue(self.proud.block("m1", "你好棒", ""), "该给的没给")
+        self.assertEqual(self.proud.block("m1", "你好棒", "cold"), "")
+
+
+class ShapeTest(unittest.TestCase):
+    def test_rotation_never_repeats_adjacent(self):
+        import shape
+
+        Path(shape.STATE).unlink(missing_ok=True)
+        picks = [shape.pick("ss") for _ in range(10)]
+        for a, b in zip(picks, picks[1:]):
+            self.assertNotEqual(a, b)
+
+
+if __name__ == "__main__":
+    unittest.main()
