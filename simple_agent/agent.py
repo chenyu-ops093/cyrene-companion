@@ -1941,6 +1941,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 她累了：这一轮短下来，别硬撑
+            try:
+                import tired as _td2
+
+                _td2.tick(owner or "local")
+                _task_for_prompt += _td2.block(owner or "local")
+            except Exception:
+                pass
+
             # 这一轮的形状：每轮只给一条限制（轮换，不并列）
             try:
                 import shape as _shape
@@ -2348,6 +2357,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if not _NO_WRITE:
                 _learn_facts(decision, owner=owner, turn_id=turn_id, record=record, task=task or "")
 
+            if isinstance(decision, dict) and decision.get("tired"):
+                try:
+                    import tired as _td
+
+                    _td.mark(owner or "local")
+                    record({"event": "tired_marked"})
+                except Exception:
+                    pass
+
             if isinstance(decision, dict) and decision.get("cold"):
                 _cold_flag = True
                 try:
@@ -2510,6 +2528,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 if any(m in final_answer for m in _marks):
                     _onto3.mark_story(session_id)
                     record({"event": "origin_story_told"})
+        except Exception:
+            pass
+
+        # 她自己在回答里说了累 → 也进"倦"状态（模型没标时兜底）
+        try:
+            import re as _re_td
+            import tired as _td3
+
+            _s1 = str(final_answer or "").split("。")[0] if final_answer else ""
+            _self_tired = bool(
+                _re_td.search(r"(有点累|累了|累得|没力气|撑不住|想歇)", _s1)
+            ) and not _re_td.search(r"你.{0,6}(累|歇)", _s1)
+            if _s1 and _self_tired:
+                _td3.mark(owner or "local")
+                record({"event": "tired_detected"})
         except Exception:
             pass
 
