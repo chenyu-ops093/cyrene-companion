@@ -37,9 +37,6 @@ HIGH_MOOD = (
     "孤独",
 )
 
-STRONG = ("sting", "cold", "crisis")
-
-
 def has_code(text: str) -> bool:
     return bool(CODE.search(str(text or "")))
 
@@ -48,7 +45,7 @@ def should_add(task: str, answer: str, since_last: int = 0, mode: str = "") -> b
     """这一轮要不要自动补一个暗号。since_last = 已经连续几轮没带了。"""
     if has_code(answer):
         return False                      # 她自己带了就不再补
-    if mode in STRONG:
+    if mode in ("sting", "cold", "crisis"):
         return False                      # 冷/危机/受伤：不发表情
     if has_code(task):
         return True                       # 他先发的表情

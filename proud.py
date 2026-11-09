@@ -83,6 +83,8 @@ def block(session_id: str | None, task: str, mood: str = "") -> str:
     since = tick(session_id)
     if since < COOLDOWN_TURNS:
         return ""
+    # 给过就算（不然她得意了但没说"那当然"这类词，冷却永远不生效）
+    mark(session_id)
     return (
         "\n\n【这一轮你可以小得意一下】\n"
         "被人这样夸，你可以**认下**（用你自己的说法，别用套话），"

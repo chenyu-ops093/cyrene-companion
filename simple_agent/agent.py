@@ -1301,6 +1301,61 @@ def _strip_her_day_claims(text: str, task: str) -> str:
         return text
 
 
+def _build_turn_deco(task: str, history, session_id, owner) -> str:
+    """每轮只算一次：tired / shape / soft_ok / proud。
+
+    优先级：cold/sting > tired > shape > soft_ok > proud；
+    一轮最多两条；tired 生效时不再给 shape（两条会打架）。
+    """
+    parts: list[str] = []
+    mood = ""
+    try:
+        import cold_mood as _cm0
+
+        if _cm0.get(owner or "local"):
+            mood = "cold"
+    except Exception:
+        pass
+    try:
+        import tired as _td
+
+        _td.tick(owner or "local")
+        _tb = _td.block(owner or "local")
+        if _tb:
+            parts.append(_tb)
+            mood = "tired"
+    except Exception:
+        pass
+    if mood != "tired":
+        try:
+            import shape as _sh
+
+            _sb = _sh.block(session_id)
+            if _sb:
+                parts.append(_sb)
+        except Exception:
+            pass
+    if len(parts) < 2:
+        try:
+            import soft_ok as _so
+
+            _s2 = _so.block(session_id)
+            if _s2:
+                parts.append(_s2)
+        except Exception:
+            pass
+    if len(parts) < 2:
+        try:
+            import proud as _pr
+
+            _p2 = _pr.block(session_id, task or "", mood=mood)
+            if _p2:
+                parts.append(_p2)
+        except Exception:
+            pass
+    return "".join(parts[:2])
+
+
 def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session_id=None, memory_scope=None, owner=None, image=None):
     """执行一轮对话：工具循环 + 润色。
 
@@ -1735,6 +1790,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             _think, _think_why = self_think_gate(task, image)
         record({"event": "self_think", "think": bool(_think), "why": _think_why})
 
+        # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
+        _turn_deco = ""
+        try:
+            _turn_deco = _build_turn_deco(task, history, session_id, owner)
+        except Exception:
+            _turn_deco = ""
+
         for step in range(steps):
             state["steps"] = step + 1
             # 伙伴说"记住这个"时，明确提醒她调用 save_favorite（关思考后模型有时会漏）
@@ -1933,38 +1995,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-            # 被夸了：可以小得意一下（冷/倦时不给，8 轮冷却）
-            try:
-                import proud as _pr
-
-                _task_for_prompt += _pr.block(session_id, task or "")
-            except Exception:
-                pass
-
-            # 每 10 轮给一次"可以不肯"的许可（允许，不是要求）
-            try:
-                import soft_ok as _soft
-
-                _task_for_prompt += _soft.block(session_id)
-            except Exception:
-                pass
-
-            # 她累了：这一轮短下来，别硬撑
-            try:
-                import tired as _td2
-
-                _td2.tick(owner or "local")
-                _task_for_prompt += _td2.block(owner or "local")
-            except Exception:
-                pass
-
-            # 这一轮的形状：每轮只给一条限制（轮换，不并列）
-            try:
-                import shape as _shape
-
-                _task_for_prompt += _shape.block(session_id)
-            except Exception:
-                pass
+            # 每轮一次的装饰（tired / shape / soft_ok / proud，已按优先级算好）
+            _task_for_prompt += _turn_deco
 
             # 口头禅：连着几轮都在用同一个说法
             try:
@@ -2556,9 +2588,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             import tired as _td3
 
             _s1 = str(final_answer or "").split("。")[0] if final_answer else ""
+            # 只认"她在说自己累"：句里有第一人称，且不是在说"累了就…/你累了"
             _self_tired = bool(
-                _re_td.search(r"(有点累|累了|累得|没力气|撑不住|想歇)", _s1)
-            ) and not _re_td.search(r"你.{0,6}(累|歇)", _s1)
+                _re_td.search(r"(人家|我).{0,4}(有点累|累了|累得|没力气|撑不住|想歇)", _s1)
+                or _re_td.match(r"^(有点累|累了|累得|没力气|撑不住|想歇)", _s1)
+            ) and not _re_td.search(r"(你|伙伴|他).{0,8}(累|歇)", _s1) and not _re_td.match(
+                r"(累了就|累了的话|累的话|累的时候)", _s1
+            )
             if _s1 and _self_tired:
                 _td3.mark(owner or "local")
                 record({"event": "tired_detected"})
