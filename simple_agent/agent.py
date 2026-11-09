@@ -1918,6 +1918,29 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 他在关心她：先认下自己的状态，别把关心弹回去
+            try:
+                _q = str(task or "")
+                _cared = (
+                    any(w in _q for w in ("累不累", "辛苦你", "辛苦了", "累吗", "还好吗"))
+                    and "你" in _q
+                ) or (("早点睡" in _q or "吃饭了吗" in _q or "吃了吗" in _q) and "你" in _q)
+                if _cared:
+                    _task_for_prompt += (
+                        "\\n\\n【提示】他在关心你。**先认下自己真实的状态**（累就是累、没力气就是没力气），"
+                        "一句就够；不要用「不辛苦呀」「人家没事」把它弹回去，也不要马上反过来关心他。"
+                    )
+            except Exception:
+                pass
+
+            # 每 5 轮给一次"可以不肯"的许可（允许，不是要求）
+            try:
+                import soft_ok as _soft
+
+                _task_for_prompt += _soft.block(session_id)
+            except Exception:
+                pass
+
             # 这一轮的形状：每轮只给一条限制（轮换，不并列）
             try:
                 import shape as _shape
