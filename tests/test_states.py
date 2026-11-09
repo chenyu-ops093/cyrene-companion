@@ -86,13 +86,33 @@ class ProudTest(unittest.TestCase):
 
 
 class ShapeTest(unittest.TestCase):
-    def test_rotation_never_repeats_adjacent(self):
+    def test_pseudo_random_never_repeats_adjacent(self):
         import shape
 
         Path(shape.STATE).unlink(missing_ok=True)
-        picks = [shape.pick("ss") for _ in range(10)]
+        picks = [shape.pick("ss") for _ in range(40)]
         for a, b in zip(picks, picks[1:]):
             self.assertNotEqual(a, b)
+
+    def test_same_turn_picks_same_shape(self):
+        """伪随机要可复现：同一会话重跑，结果一致。"""
+        import shape
+
+        Path(shape.STATE).unlink(missing_ok=True)
+        a = [shape.pick("rp") for _ in range(6)]
+        Path(shape.STATE).unlink(missing_ok=True)
+        b = [shape.pick("rp") for _ in range(6)]
+        self.assertEqual(a, b)
+
+    def test_push_shapes_are_rare(self):
+        """逗/催护不该超过四分之一（否则变营业）。"""
+        import shape
+
+        Path(shape.STATE).unlink(missing_ok=True)
+        picks = [shape.SHAPES.index(shape.pick("w")) for _ in range(120)]
+        push = sum(1 for p in picks if p >= 7)
+        self.assertLess(push / len(picks), 0.25)
+        Path(shape.STATE).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

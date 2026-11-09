@@ -3,17 +3,22 @@
 为什么不是再加十条规则
     提示词已经很长，软规则一多，模型就折中回"安全温柔"那个通用解。
     而"骨架"（问句、表情、长度、收尾）恰恰是模板感最大的地方。
-    所以每轮只给**一条**硬一点的限制，轮着来 —— 她说不出同样的形状。
+    所以每轮只给**一条**硬一点的限制。
 
-设计
-    · 一轮一条，不并列（并列 = 她挑最省事的那条）
-    · 轮换 + 冷却：同一条不连续出现
-    · 用"这一轮"限定，不是永久规则（别让它变成新的口癖）
+为什么是伪随机而不是轮换
+    轮换（1→2→3…9）太可预测：她每九轮准时"逗"一次，读起来像定时任务。
+    但真随机也有毛病：可能连着三轮"可以说很短"，或十几轮都不逗一次。
+    所以用**带权重的伪随机 + 最近几条不重复**：
+        · 种子 = 会话号 + 第几轮 → 同一轮重算结果一样（可复现、可测）
+        · 最近 3 条不再选（免得连着同一种）
+        · 推（逗/催/护）权重低一点，其余限制类均等
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -32,6 +37,11 @@ SHAPES: tuple[str, ...] = (
     "或者护着你自己的东西说一句「不许」——只做一个，不找补。",
 )
 
+# 与 SHAPES 一一对应；"推"那两条（逗、护/催）稀一点，其余均等
+WEIGHTS: tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.6, 0.6)
+
+RECENT_KEEP = 3   # 最近几条不再选
+
 
 def _load() -> dict:
     try:
@@ -49,17 +59,31 @@ def _save(d: dict) -> None:
         pass
 
 
+def _rng(sid: str, turn: int) -> random.Random:
+    """同一会话同一轮，永远算出同一个结果（可复现）。"""
+    seed = hashlib.sha256(f"{sid}|{turn}".encode("utf-8")).hexdigest()
+    return random.Random(int(seed[:16], 16))
+
+
+def _choose(rng: random.Random, banned: set[int]) -> int:
+    pool = [i for i in range(len(SHAPES)) if i not in banned]
+    if not pool:                                  # 全被禁了（不该发生）→ 放开
+        pool = list(range(len(SHAPES)))
+    weights = [WEIGHTS[i] for i in pool]
+    return rng.choices(pool, weights=weights, k=1)[0]
+
+
 def pick(session_id: str | None = None) -> str:
-    """挑这一轮的形状（同一条不连续出现）。"""
+    """挑这一轮的形状（伪随机、最近几条不重复）。"""
     rec = _load()
     sid = str(session_id or "-")
-    n = int(rec.get(sid) or 0)
-    last = int(rec.get(sid + ":last") or -1)
-    idx = n % len(SHAPES)
-    if idx == last:
-        idx = (idx + 1) % len(SHAPES)
-    rec[sid] = n + 1
-    rec[sid + ":last"] = idx
+    turn = int(rec.get(sid) or 0)
+    recent = list(rec.get(sid + ":recent") or [])
+    rng = _rng(sid, turn)
+    idx = _choose(rng, {int(x) for x in recent[-RECENT_KEEP:]})
+    recent.append(idx)
+    rec[sid] = turn + 1
+    rec[sid + ":recent"] = recent[-8:]
     _save(rec)
     return SHAPES[idx]
 
