@@ -815,7 +815,9 @@ def sticker_rule_for_polish() -> str:
         return ""
     listing = "、".join(f"[{code}]" for code in codes)
     return (
-        "6. **表情暗号**：句尾必须保留或补上 1 个专属表情暗号（半角方括号、最多 1 个、放在整段最后、不加解释）。"
+        "6. **表情暗号（有预算，不是每句都带）**：暗号最多 1 个、半角方括号、放整段最后、不加解释。"
+        "   只在情绪到高点、或他先发了表情、或刚说了俏皮话时才带；平常不用带。"
+        "   草稿里已经有的保留，没有的不必硬补。"
         "这个暗号会自动变成一张专属表情图片显示给伙伴，"
         "所以绝对不许说「发不出去」「无法发送图片」「只能放在心里」这类话——给出暗号就等于表情已经送到了。"
         f"可用的暗号：{listing}"
@@ -1916,6 +1918,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 这一轮的形状：每轮只给一条限制（轮换，不并列）
+            try:
+                import shape as _shape
+
+                _task_for_prompt += _shape.block(session_id)
+            except Exception:
+                pass
+
             # 口头禅：连着几轮都在用同一个说法
             try:
                 import her_tic as _tic
@@ -2518,7 +2528,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         # 情感类：不再二次润色 —— 草稿本身更真，润色容易变成套话
         if (_emo_early or _sting_now) and final_answer:
             record({"event": "output_mode", "mode": "emotion_draft", "chars": len(final_answer)})
-            answer_stream = _single_stream(final_answer)
+            # 情绪轮也走一遍表情预算（不然表情率会掉到 0，她的标识就没了）
+            _emo_out = final_answer
+            if not _sting_now:
+                try:
+                    import sticker_budget as _sb2
+
+                    _since2 = 0
+                    for _h2 in reversed(list(history or [])[-6:]):
+                        if isinstance(_h2, dict) and _h2.get("role") == "assistant":
+                            if _sb2.has_code(str(_h2.get("content") or "")):
+                                break
+                            _since2 += 1
+                    if _sb2.should_add(task, _emo_out, since_last=_since2):
+                        _emo_out = ensure_sticker(_emo_out, task)
+                except Exception:
+                    pass
+            answer_stream = _single_stream(_emo_out)
         elif _fast_stream is not None:
             record({"event": "output_mode", "mode": "fast_stream"})
             answer_stream = _fast_stream
@@ -2582,8 +2608,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     if _trimmed != final_answer:
                         record({"event": "tail_question_trimmed"})
                         final_answer = _trimmed
-                    _no_sticker = _sting_now or _cold_now
                     _out = final_answer
+                    # 预算：情绪高点 / 他先发表情 / 连续两轮没带 才补
+                    try:
+                        import sticker_budget as _sb
+
+                        _since = 0
+                        for _h in reversed(list(history or [])[-6:]):
+                            if isinstance(_h, dict) and _h.get("role") == "assistant":
+                                if _sb.has_code(str(_h.get("content") or "")):
+                                    break
+                                _since += 1
+                        _no_sticker = not _sb.should_add(
+                            task, _out, since_last=_since, mode=("cold" if _cold_now else "")
+                        )
+                    except Exception:
+                        _no_sticker = False
+                    _no_sticker = _no_sticker or _sting_now or _cold_now
                     if _cold_now:
                         import re as _re_s
 
