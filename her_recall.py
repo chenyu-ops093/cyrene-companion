@@ -71,17 +71,7 @@ def _candidates(owner: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     st = _store()
 
-    # 1) 没做完的约定 / 她自己说过想做的事
-    try:
-        import intents as _it
-
-        rows = _it.all_open(owner or "local") or []
-    except Exception:
-        rows = []
-    for it in rows[:4]:
-        text = str(it.get("text") or "").strip()
-        if text and len(text) <= 60:
-            out.append((f"intent:{it.get('id')}", f"你之前说过、还没做的一件事：{text}"))
+    # 约定不进来：那是'别主动提'的东西（见 her_promises 块）
 
     # 2) 7 天前的老事实
     try:
