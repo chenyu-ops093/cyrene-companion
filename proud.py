@@ -80,7 +80,10 @@ def block(session_id: str | None, task: str, mood: str = "") -> str:
         return ""
     if not any(w in str(task or "") for w in PRAISE):
         return ""
-    since = tick(session_id)
+    # 不再在这里 tick（外面每轮统一走一格；这里自己再走会造成"两格一轮"）
+    sid = str(session_id or "-")
+    rec = (_load().get(sid) or {})
+    since = int(rec.get("turn") or 0) - int(rec.get("last") or -999)
     if since < COOLDOWN_TURNS:
         return ""
     # 给过就算（不然她得意了但没说"那当然"这类词，冷却永远不生效）
