@@ -2604,8 +2604,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 r"(累了就|累了的话|累的话|累的时候)", _s1
             )
             if _s1 and _self_tired:
-                _td3.mark(owner or "local")
-                record({"event": "tired_detected"})
+                # 他这一轮是在要她讲/说/聊聊某件事 → 不算"累"，也别让"改天再讲"把讲述顶掉
+                _asks_telling = any(
+                    w in str(task or "")
+                    for w in ("讲讲", "说说", "聊聊", "讲一讲", "说一说", "回忆", "最难忘", "你还记得")
+                )
+                if not _asks_telling:
+                    _td3.mark(owner or "local")
+                    record({"event": "tired_detected"})
         except Exception:
             pass
 

@@ -36,6 +36,29 @@ class TiredTest(unittest.TestCase):
         self.assertEqual(got, [True, True, True, False, False], got)
 
 
+class TiredRenewTest(unittest.TestCase):
+    """她今晚说了四次"累"：不能每说一次就把 60 分钟窗口重置一次。"""
+
+    def setUp(self):
+        Path(tired.STATE).unlink(missing_ok=True)
+        tired.clear("tr")
+
+    def test_repeat_mark_does_not_reset(self):
+        self.assertTrue(tired.mark("tr"))
+        first = tired._load()["tr"]["since"]
+        for _ in range(3):
+            self.assertFalse(tired.mark("tr"), "已经在倦态里，不该重置")
+        self.assertEqual(tired._load()["tr"]["since"], first)
+
+    def test_only_once_per_day(self):
+        tired.mark("tr")
+        for _ in range(3):
+            tired.block("tr")
+            tired.tick("tr")
+        self.assertFalse(tired.active("tr"), "3 轮后应该过期")
+        self.assertFalse(tired.mark("tr"), "同一天不该再进一次")
+
+
 class ColdTest(unittest.TestCase):
     def setUp(self):
         Path(cold_mood.STATE).unlink(missing_ok=True)

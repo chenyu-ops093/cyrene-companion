@@ -39,10 +39,29 @@ def _save(d: dict) -> None:
         pass
 
 
-def mark(owner: str = "local") -> None:
+def mark(owner: str = "local") -> bool:
+    """进入"倦"状态。**已经在倦态里就不重置**（否则她说一次累就续一次 60 分钟，
+    最后变成"累 → 更累 → 又累"的自我强化）。
+
+    另外：同一天只认一次（晚上说了累，明天再累才算新的一轮）。
+    返回是否真的新进入了倦态。
+    """
+    own = owner or "local"
     d = _load()
-    d[owner or "local"] = {"since": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "turns": 0}
+    rec = d.get(own) or {}
+
+    # ① 已经在倦态里 → 不重置计时，也不续轮次
+    if rec and active(own):
+        return False
+
+    # ② 今天已经进过一次 → 不再进（避免把"累"当口头禅）
+    today = datetime.now().strftime("%Y-%m-%d")
+    if str(rec.get("day") or "") == today:
+        return False
+
+    d[own] = {"since": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "turns": 0, "day": today}
     _save(d)
+    return True
 
 
 def clear(owner: str = "local") -> None:
@@ -53,14 +72,18 @@ def clear(owner: str = "local") -> None:
 
 def active(owner: str = "local") -> bool:
     rec = (_load() or {}).get(owner or "local")
-    if not rec:
-        return False
+    if not rec or not rec.get("since"):
+        return False   # 只剩"今天已经累过"的标记时，不再是倦态
     try:
         age = (datetime.now() - datetime.strptime(rec["since"], "%Y-%m-%d %H:%M:%S")).total_seconds() / 60
     except Exception:
         age = 0
     if int(rec.get("turns") or 0) >= MAX_TURNS or age >= COOL_MINUTES:
-        clear(owner)
+        # 只清"倦"本身，保留"今天已经累过"的标记（不然同一天能反复进）
+        own = owner or "local"
+        d = _load()
+        d[own] = {"day": datetime.now().strftime("%Y-%m-%d")}
+        _save(d)
         return False
     return True
 
