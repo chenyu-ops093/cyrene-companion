@@ -631,11 +631,34 @@ class SessionStore:
     def _fact_key(self, owner: str, key: str) -> str:
         return f"{owner or 'local'}::{str(key).strip()}"
 
+    # 当天就会过期的"状态类"字段：不写进事实表。
+    # 事实表没有有效期，一旦写进去，"今日节气=立冬""晚饭=已吃过"明天还会被当成现在。
+    _DAY_SCOPED_WORDS = (
+        "今日", "今天", "今晚", "早饭", "午饭", "晚饭", "宵夜",
+        "节气", "天气感受", "正在做", "此刻", "现在在", "刚才",
+    )
+
+    def _is_day_scoped(self, key: str) -> bool:
+        k = str(key or "")
+        return any(w in k for w in self._DAY_SCOPED_WORDS)
+
     def upsert_fact(self, owner: str, key: str, value: str, source_turn: str | None = None) -> bool:
-        """记下/更新一条关于伙伴的事实。"""
+        """记下/更新一条关于伙伴的事实。
+
+        当天状态类（今日节气 / 晚饭状态 / 正在做的事…）**拒绝写入** ——
+        它们没有有效期，明天就会被当成今天。
+        """
         key = str(key or "").strip()[:40]
         value = str(value or "").strip()[:200]
         if not key or not value:
+            return False
+        if self._is_day_scoped(key):
+            try:
+                import config as _cfg
+
+                _cfg.get_logger().info("拒绝写入当天状态：%s = %s", key, value[:30])
+            except Exception:
+                pass
             return False
         return (
             self._write(
