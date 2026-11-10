@@ -310,6 +310,11 @@ class ContextBuilder:
 3. 分不清某个信息是"你的"还是"伙伴的"时，宁可问一句，也不要猜。
 4. 伙伴如果刚刚才纠正过你，这一轮必须按他的说法来，不许再回到旧的猜测。
 
+【顺手记住 · 当天状态别存成长期事实】
+"今日节气""早饭/午饭/晚饭状态""正在做的事"这类**当天就过期**的东西，
+不要写进长期事实（它没有有效期，明天就会被当成今天）。
+那种事记住今天聊过就行，要提就按对话里的上下文说。
+
 【顺手记住 · 必须遵守】
 如果伙伴这句话里透露了关于**他自己**的**稳定事实**（喜欢的颜色/食物、忌口、生日、称呼、习惯、重要的人、正在长期做的事……），
 请在你输出的 JSON 里**额外**加一个 "facts" 字段，例如：
@@ -399,6 +404,35 @@ class ContextBuilder:
                 _k = str(item.get("key") or "").split("::")[-1]
                 return f"- {_k}：{item.get('value')}{tail}"
 
+            # 当天状态类的条目只认今天的。
+            # 不然「今日节气：立冬（11-07）」「晚饭状态：已吃过晚饭」会一直被当成现在 ——
+            # 她会以为今天还是立冬、今天的晚饭已经吃过了。
+            _DAY_SCOPED = (
+                "今日", "今天", "今晚", "早饭", "午饭", "晚饭", "宵夜",
+                "节气", "天气感受", "正在做", "此刻", "现在在",
+            )
+            _today = __import__("datetime").date.today().isoformat()
+
+            def _stale_day_fact(item: dict) -> bool:
+                _k = str(item.get("key") or "").split("::")[-1]
+                if not any(w in _k for w in _DAY_SCOPED):
+                    return False
+                return str(item.get("updated_at") or "")[:10] != _today
+
+            _kept = [it for it in known if not _stale_day_fact(it)]
+            if len(_kept) != len(known):
+                try:
+                    import config as _cfg
+
+                    _cfg.get_logger().info(
+                        "跳过过期的当天状态：%s",
+                        [str((it.get("key") or "").split("::")[-1]) for it in known if _stale_day_fact(it)],
+                    )
+                except Exception:
+                    pass
+            known = _kept
+
+        if known:
             lines = "\n".join(_fact_line(item) for item in known)
             # 访客：这些事实是"这个人"的，不是伙伴的（不然她会以为在讲伙伴，反而不敢用）
             _is_guest_owner = str(owner or "local") != "local"
