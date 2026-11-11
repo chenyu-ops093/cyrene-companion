@@ -1656,7 +1656,12 @@ if prompt:
         # 3. 落长期记忆（RAG）；会话范围记忆带 session_id
         #    注意：用 display_text 而不是 prompt —— 读文件那一轮的 prompt 里带着整份文件正文，
         #    把它塞进长期记忆会污染检索（每次都被翻出来一大段）。
-        if len(display_text.strip()) > 5 and len(full_text.strip()) > 10:
+        _turn_failed = str(result.get("status") or "") in ("parse_failed", "error")
+        if _turn_failed:
+            # 那句"没接住"是兜底话术，不是她真的想说的话 —— 别让它进长期记忆，
+            # 否则以后她会以为自己失手过，还会拿它当回忆讲。
+            saved = False
+        elif len(display_text.strip()) > 5 and len(full_text.strip()) > 10:
             saved = False
             try:
                 saved = (

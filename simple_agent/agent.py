@@ -200,7 +200,9 @@ def _make_client() -> OpenAI | None:
                 base_url=config.base_url(),
                 http_client=httpx.Client(proxy=_proxy, timeout=180.0),
             )
-        return OpenAI(api_key=key, base_url=config.base_url())
+        # max_retries：连接抖动（23:42 那次 Connection error）时自动再试，
+        # 而不是立刻掉进"没接住"的兜底话术
+        return OpenAI(api_key=key, base_url=config.base_url(), max_retries=3)
     except Exception as exc:
         get_logger().warning("初始化模型客户端失败：%s", exc)
         return None
