@@ -2013,6 +2013,26 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             # 每轮一次的装饰（tired / shape / soft_ok / proud，已按优先级算好）
             _task_for_prompt += _turn_deco
 
+            # 她最近卖过关子（"等会儿跟你讲""改天慢慢说"）→ 这轮别再拖
+            try:
+                import re as _re_df
+
+                _hers3 = [
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                ]
+                _defer = any(
+                    _re_df.search(r"(等会儿|等一会|改天|下次).{0,8}(讲|说|告诉你)", x) for x in _hers3[-3:]
+                )
+                if _defer:
+                    _task_for_prompt += (
+                        "\\n\\n【提示】你最近说过「等会儿 / 改天再讲」。"
+                        "这一轮**别再拖**：要么现在讲一句，要么直接说这个你还讲不清。"
+                    )
+            except Exception:
+                pass
+
             # 同一件"欠着的事"（那首歌 / 讲给你听）连着几轮都在提 → 这轮别提
             try:
                 _hers2 = [
