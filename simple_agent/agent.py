@@ -2013,6 +2013,24 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             # 每轮一次的装饰（tired / shape / soft_ok / proud，已按优先级算好）
             _task_for_prompt += _turn_deco
 
+            # 同一件"欠着的事"（那首歌 / 讲给你听）连着几轮都在提 → 这轮别提
+            try:
+                _hers2 = [
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                ]
+                _debt_words = ("唱给你听", "那首歌", "还欠你", "欠你一首", "练熟了")
+                _debt_hits = sum(1 for x in _hers2[-3:] if any(w in x for w in _debt_words))
+                if _debt_hits >= 1:
+                    _task_for_prompt += (
+                        "\\n\\n【提示】你最近已经提过「欠他的那首歌」了。"
+                        "这一轮**别再提**这件事：不提就不失礼，反复提反而像在找借口。"
+                        "他要问起再说。"
+                    )
+            except Exception:
+                pass
+
             # 口头禅：连着几轮都在用同一个说法
             try:
                 import her_tic as _tic

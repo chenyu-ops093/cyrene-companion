@@ -591,10 +591,27 @@ class ContextBuilder:
             _it_owner = owner if "owner" in dir() else "local"
             intents_block = _it2.render(_it_owner)
             _up = _it2.upcoming(_it_owner, days=7, limit=3)
-            if _up and _may_proactive_for_block():
+            # 他明确问起"你答应过我什么" → 一定要给全文，不受"主动提"的配额限制
+            try:
+                import promise_limit as _pl0
+
+                _asked_promise = _pl0.is_explicit(task or "")
+            except Exception:
+                _asked_promise = False
+            if _up and (_may_proactive_for_block() or _asked_promise):
                 _lines = []
                 for _x in _up:
                     _lines.append(f"- {_x['text']}（{_x.get('due_at') or ''}）")
+                # 只给"有几件没兑现"，不给全文 —— 全文一摆出来她每轮都要提一嘴
+                _titles_only = f"（有 {len(_up)} 件还没兑现的事；他没问起，就先别自己提）"
+                try:
+                    import promise_limit as _plx
+
+                    _ask_now = _plx.is_explicit(task or "")
+                except Exception:
+                    _ask_now = False
+                if not _ask_now:
+                    _lines = [_titles_only]
                 # 主动提承诺每天最多 2 次；只有明确问起才不受限
                 try:
                     import promise_limit as _pl
