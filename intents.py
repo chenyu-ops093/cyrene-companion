@@ -151,6 +151,24 @@ def add(text: str, due: str | None = None, owner: str = "local", source: str = "
             return None
     except Exception:
         pass
+    # 封顶：同时挂着的约定最多 3 条。
+    # 不封顶就会攒成一串"等…就唱给你听"（实测攒到 7 条同义），
+    # 读起来就是一直在卖关子、永远不兑现。
+    try:
+        _opened = all_open(owner)
+        if len(_opened) >= 3:
+            _oldest = sorted(_opened, key=lambda x: str(x.get("id") or 0))[: len(_opened) - 2]
+            for x in _oldest:
+                mark_dropped(int(x.get("id")))
+            try:
+                import config as _cfg
+
+                _cfg.get_logger().info("约定封顶，收掉最早 %d 条", len(_oldest))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
     due_at = due or parse_due(text)
     try:
         con = _conn()
