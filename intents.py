@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS intents (
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL,
     done_at TEXT,
-    source TEXT
+    source TEXT,
+    progress INTEGER DEFAULT 0,
+    note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_intents_owner ON intents(owner, status);
 """
@@ -57,6 +59,19 @@ PRACTICE_WORDS = {
     "画画": "画画",
     "绘本": "绘本",
 }
+
+
+def _migrate(con) -> None:
+    """老库补列（progress / note）。"""
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(intents)")}
+        if "progress" not in cols:
+            con.execute("ALTER TABLE intents ADD COLUMN progress INTEGER DEFAULT 0")
+        if "note" not in cols:
+            con.execute("ALTER TABLE intents ADD COLUMN note TEXT")
+        con.commit()
+    except Exception:
+        pass
 
 
 def _conn() -> sqlite3.Connection:
