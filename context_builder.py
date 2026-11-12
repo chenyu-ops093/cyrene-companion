@@ -14,6 +14,13 @@ import json
 import re
 
 import config
+
+try:  # 静默失败记录器（见 swallow.py）；导入失败也不能影响主流程
+    from swallow import record as _silent_record
+except Exception:  # pragma: no cover
+    def _silent_record(tag: str, exc: BaseException) -> None:  # type: ignore[misc]
+        return None
+
 from memory_rag import rag
 from summary_manager import get_recent_summaries
 
@@ -983,12 +990,7 @@ class ContextBuilder:
 
         except Exception as _exc:
             her_day_block = ""
-            try:
-                from swallow import record as _rec
-
-                _rec("context_builder.her_day", _exc)
-            except Exception:
-                pass
+            _silent_record("context_builder.her_day", _exc)
 
         # 最近几天读完的（让她能答"昨天读了什么"）
         try:
