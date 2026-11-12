@@ -981,8 +981,14 @@ class ContextBuilder:
                         "（**这一轮别碰书**：别用「翻书 / 合上书 / 停在那一页」这类动作，也别提你在读什么。）\n</her_day>",
                     )
 
-        except Exception:
+        except Exception as _exc:
             her_day_block = ""
+            try:
+                from swallow import record as _rec
+
+                _rec("context_builder.her_day", _exc)
+            except Exception:
+                pass
 
         # 最近几天读完的（让她能答"昨天读了什么"）
         try:
