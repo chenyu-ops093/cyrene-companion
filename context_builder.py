@@ -659,7 +659,16 @@ class ContextBuilder:
                         _extra = f"；已经做到 {_pg}%" + (f"（{_nt}）" if _nt else "")
                     _lines.append(f"- {_x['text']}（{_x.get('due_at') or ''}{_extra}）")
                 # 只给"有几件没兑现"，不给全文 —— 全文一摆出来她每轮都要提一嘴
-                _titles_only = f"（有 {len(_up)} 件还没兑现的事；他没问起，就先别自己提）"
+                _pg_bits = []
+                for _x in _up:
+                    _pp = int(_x.get("progress") or 0)
+                    if _pp:
+                        _pg_bits.append(f"{_pp}%")
+                _titles_only = (
+                    f"（有 {len(_up)} 件还没兑现的事"
+                    + (f"，进度 {'、'.join(_pg_bits)}" if _pg_bits else "")
+                    + "；他没问起，就先别自己提）"
+                )
                 try:
                     import promise_limit as _plx
 
