@@ -432,8 +432,45 @@ class ContextBuilder:
                     pass
             known = _kept
 
+        # 只把"这一轮用得上"的事实摆出来。
+        # 36 条全塞进去，她会随手抓一条来"显得记得"（"倒是你，跟人家记着的闹钟对不上"就是这么来的）。
+        _fact_total = len(known)
+        try:
+            _ask_all = any(
+                w in str(task or "")
+                for w in ("你记得", "还记得", "记不记得", "你记着", "你了解我什么", "关于我")
+            )
+        except Exception:
+            _ask_all = False
+
+        def _bigrams(s: str) -> set[str]:
+            s = "".join(str(s or "").split())
+            return {s[i : i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
+
+        if known and not _ask_all:
+            # 先把"昔涟/人家/伙伴"这类词去掉，否则任何一句都因为名字而命中一堆事实
+            _strip_words = ("昔涟", "人家", "伙伴", "漪涟")
+
+            def _clean(s: str) -> str:
+                out = str(s or "")
+                for w in _strip_words:
+                    out = out.replace(w, "")
+                return out
+
+            _tb = _bigrams(_clean(task or ""))
+            _scored = []
+            for _it in known:
+                _ab = _bigrams(_clean(str(_it.get("key") or "") + str(_it.get("value") or "")))
+                _hit = len(_tb & _ab)
+                if _hit > 0:
+                    _scored.append((_hit, _it))
+            _scored.sort(key=lambda x: -x[0])
+            known = [it for _, it in _scored[:6]]
+
         if known:
             lines = "\n".join(_fact_line(item) for item in known)
+            if not _ask_all and _fact_total > len(known):
+                lines += f"\n（另外还记着 {_fact_total - len(known)} 件他的事；他没问起就别自己提，也别拿来和他现在说的话对质）"
             # 访客：这些事实是"这个人"的，不是伙伴的（不然她会以为在讲伙伴，反而不敢用）
             _is_guest_owner = str(owner or "local") != "local"
             if _is_guest_owner:
