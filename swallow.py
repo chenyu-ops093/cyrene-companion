@@ -69,6 +69,11 @@ def record(tag: str, exc: BaseException) -> None:
         pass
 
 
+def record_file(tag: str, exc: BaseException) -> None:
+    """不依赖任何本地模块的记录入口（给"连 import 都不放心"的地方用）。"""
+    record(tag, exc)
+
+
 @contextmanager
 def quiet(tag: str):
     try:

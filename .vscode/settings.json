@@ -1,0 +1,12 @@
+{
+  // 这个项目是"一堆根目录模块互相 import"（config / memory_rag / swallow …），
+  // 没有包结构。Pylance 默认按工作区根目录找模块，所以：
+  //   · 用 VS Code 打开的是 myagent 这一层 → 正常
+  //   · 打开的是它的父目录 → 所有本地 import 都会报"无法解析"
+  // 这里显式把工作区根加进搜索路径，避免那种误报。
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+  "python.autoComplete.extraPaths": ["${workspaceFolder}"],
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportMissingImports": "none"
+  }
+}
