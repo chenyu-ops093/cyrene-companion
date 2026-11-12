@@ -1366,6 +1366,18 @@ def _build_turn_deco(task: str, history, session_id, owner) -> str:
 
 
 def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session_id=None, memory_scope=None, owner=None, image=None):
+
+    # 测试会话强制隔离：session_id 像 "xxx-test / xxx-deco-test" 的，
+    # 不写进伙伴的记忆里（我自己的测试污染过一条"闹钟没响导致迟到"）。
+    try:
+        import re as _re_sid
+
+        if session_id and _re_sid.search(
+            r"-(test|demo|smoke|audit|repro|deco|dist|shape|live|unit|probe)\d*$", str(session_id)
+        ):
+            owner = f"test:{session_id}"
+    except Exception:
+        pass
     """执行一轮对话：工具循环 + 润色。
 
     返回 {"answer_stream", "trace", "status", "turn_id"}；本函数保证不抛异常。
@@ -2031,6 +2043,28 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     _task_for_prompt += (
                         "\\n\\n【提示】你最近说过「等会儿 / 改天再讲」。"
                         "这一轮**别再拖**：要么现在讲一句，要么直接说这个你还讲不清。"
+                    )
+            except Exception:
+                pass
+
+            # 同一个"转折词"连着用（"倒是你""不过"）→ 这轮换个说法
+            try:
+                _hers4 = [
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                ]
+                _turns = ("倒是你", "倒是", "不过", "话说回来", "说真的")
+                _used = {}
+                for x in _hers4[-3:]:
+                    for w in _turns:
+                        if w in x:
+                            _used[w] = _used.get(w, 0) + 1
+                _hot = [w for w, c in _used.items() if c >= 2 and w != "倒是"]
+                if _hot:
+                    _task_for_prompt += (
+                        f"\\n\\n【提示】你最近老用「{_hot[0]}」来转折。"
+                        "这一轮别再用它起转折，直接把话说下去；或者干脆不转折。"
                     )
             except Exception:
                 pass
