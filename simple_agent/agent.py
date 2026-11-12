@@ -192,17 +192,26 @@ def _make_client() -> OpenAI | None:
             _proxy = config.api_proxy()
         except Exception:
             _proxy = ""
-        if _proxy:
-            import httpx
+        import httpx
 
+        # 关键：trust_env=False —— 不读 Windows 系统代理。
+        # 系统代理（Clash/V2Ray 之类）常被关掉但注册表里还留着 127.0.0.1:10808，
+        # httpx 会照它去连一个没人听的端口 → 报 "目标计算机积极拒绝"，
+        # 表现就是"她突然听不见我说话了"（2026-11-12 22:02 就是这样）。
+        # 真要走代理，用 config.api_proxy() 显式配置，别靠系统设置。
+        if _proxy:
             return OpenAI(
                 api_key=key,
                 base_url=config.base_url(),
-                http_client=httpx.Client(proxy=_proxy, timeout=180.0),
+                http_client=httpx.Client(proxy=_proxy, timeout=180.0, trust_env=False),
+                max_retries=3,
             )
-        # max_retries：连接抖动（23:42 那次 Connection error）时自动再试，
-        # 而不是立刻掉进"没接住"的兜底话术
-        return OpenAI(api_key=key, base_url=config.base_url(), max_retries=3)
+        return OpenAI(
+            api_key=key,
+            base_url=config.base_url(),
+            http_client=httpx.Client(timeout=180.0, trust_env=False),
+            max_retries=3,
+        )
     except Exception as exc:
         get_logger().warning("初始化模型客户端失败：%s", exc)
         return None
