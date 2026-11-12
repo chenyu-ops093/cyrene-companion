@@ -83,7 +83,7 @@ README = """昔涟 · 免安装版
     · QQ 接入
 
 六、想改她
-    principles_core.txt   性格（17 条）
+    principles_core.txt   性格（15 条）
     lore_canon.md         来历
     lore_lines.md         台词
     lyrics/               她能接的歌
