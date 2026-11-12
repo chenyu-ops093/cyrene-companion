@@ -155,6 +155,22 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("她的日子: 闲聊时也注入，读书那几句被摘掉")
+def _():
+    import context_builder as _cb
+    from simple_agent.agent import style_card as _sc
+
+    p = _cb.ContextBuilder().build(
+        task="在吗", history=[], observations=[], tool_desc="-",
+        session_id="sc-day", owner="local", style=_sc(),
+    )
+    assert "<her_day>" in p, "闲聊时没有注入她的日子（很可能又被异常吞了）"
+    i = p.find("<her_day>")
+    seg = p[i : p.find("</her_day>", i)]
+    # 含"读"的句子应该被摘掉；剩下的只允许规则文字里出现
+    assert "【人家今天读的】" not in seg, f"没问读书却把读书内容给了她：{seg[:60]}"
+
+
 @check("本体论: 三种问法都会带身份卡（离线只测拼装，不测行为）")
 def _():
     import context_builder as cb
