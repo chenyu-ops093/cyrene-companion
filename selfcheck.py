@@ -908,7 +908,7 @@ def _():
     try:
         _store_mod.store = store
         prompt = _cb.ContextBuilder().build(
-            task="测试",
+            task="我喜欢什么颜色呀",
             history=[],
             observations=[],
             tool_desc="- get_time: 时间",

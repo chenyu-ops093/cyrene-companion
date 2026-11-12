@@ -467,10 +467,17 @@ class ContextBuilder:
             _scored.sort(key=lambda x: -x[0])
             known = [it for _, it in _scored[:6]]
 
-        if known:
+        if not known and _fact_total:
+            # 这一轮没有相关的事实：只报个数，别把内容摆出来
+            lines = f"（记着他的 {_fact_total} 件事；这一轮用不上，他没问起就别提）"
+        elif known:
             lines = "\n".join(_fact_line(item) for item in known)
             if not _ask_all and _fact_total > len(known):
                 lines += f"\n（另外还记着 {_fact_total - len(known)} 件他的事；他没问起就别自己提，也别拿来和他现在说的话对质）"
+        else:
+            lines = ""
+
+        if lines:
             # 访客：这些事实是"这个人"的，不是伙伴的（不然她会以为在讲伙伴，反而不敢用）
             _is_guest_owner = str(owner or "local") != "local"
             if _is_guest_owner:
