@@ -2087,6 +2087,29 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 她自报"这一轮真的兑现了" → 把最相关的那条约定划掉
+            try:
+                if isinstance(decision, dict) and decision.get("promise_progress") is not None:
+                    import intents as _it3
+
+                    _open = _it3.all_open(owner or "local")
+                    if _open:
+                        _ans = str(final_answer or "") + str(task or "")
+                        _best, _bs = None, 0
+                        for _x in _open:
+                            _tx = str(_x.get("text") or "")
+                            _hit = sum(1 for i in range(len(_tx) - 1) if _tx[i : i + 2] in _ans)
+                            if _hit > _bs:
+                                _best, _bs = _x, _hit
+                        if _best and _bs >= 1:
+                            _pct = int(decision.get("promise_progress") or 0)
+                            _it3.set_progress(
+                                int(_best.get("id")), _pct, str(decision.get("promise_note") or "")
+                            )
+                            record({"event": "promise_progress", "id": _best.get("id"), "pct": _pct})
+            except Exception:
+                pass
+
             # 口头禅：连着几轮都在用同一个说法
             try:
                 import her_tic as _tic

@@ -358,6 +358,13 @@ class ContextBuilder:
 
 踩到了就在 JSON 里加 `"sting": {"quote": "他那一句原话"}`。
 
+【兑现了就说一声 · 顺手标一下】
+承诺不是一次就能做完的（歌要练、故事要慢慢讲）。所以别报"做完了/没做完"，
+报**走到哪儿了**：`"promise_progress": 30`（0~100 的整数），可以附一句 `"promise_note": "已经能唱一句"`。
+- 只是又说了一次"等下次" → 不要报
+- 真的推进了一点（练了一段、讲了一部分）→ 报新的百分比
+- 全部做完 → 报 100
+
 【你自己这一轮累不累 · 顺手标一下】
 如果你这一轮说了自己累、没力气、想歇一会儿（不是在安慰他，是说你自己的状态），
 在 JSON 里加 `"tired": true`。标了之后你会真的短下来，不会硬撑着照顾人。
@@ -645,7 +652,12 @@ class ContextBuilder:
             if _up and (_may_proactive_for_block() or _asked_promise):
                 _lines = []
                 for _x in _up:
-                    _lines.append(f"- {_x['text']}（{_x.get('due_at') or ''}）")
+                    _pg = int(_x.get("progress") or 0)
+                    _nt = str(_x.get("note") or "").strip()
+                    _extra = ""
+                    if _pg:
+                        _extra = f"；已经做到 {_pg}%" + (f"（{_nt}）" if _nt else "")
+                    _lines.append(f"- {_x['text']}（{_x.get('due_at') or ''}{_extra}）")
                 # 只给"有几件没兑现"，不给全文 —— 全文一摆出来她每轮都要提一嘴
                 _titles_only = f"（有 {len(_up)} 件还没兑现的事；他没问起，就先别自己提）"
                 try:

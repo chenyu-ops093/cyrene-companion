@@ -151,6 +151,18 @@ def add(text: str, due: str | None = None, owner: str = "local", source: str = "
             return None
     except Exception:
         pass
+    # 同主题算同一件事：'练熟了唱给你听''手不颤了再往下唱'——都是那首歌。
+    # 不合并的话，同一件事会攒成一串，读起来就是一直在拖。
+    try:
+        _TOPICS = (("唱", "歌", "曲"), ("讲", "故事", "说给"), ("画", "写", "做给"))
+        for _x in all_open(owner):
+            _old = str(_x.get("text") or "")
+            for _grp in _TOPICS:
+                if any(w in text for w in _grp) and any(w in _old for w in _grp):
+                    return None
+    except Exception:
+        pass
+
     # 封顶：同时挂着的约定最多 3 条。
     # 不封顶就会攒成一串"等…就唱给你听"（实测攒到 7 条同义），
     # 读起来就是一直在卖关子、永远不兑现。
@@ -197,7 +209,7 @@ def due_list(owner: str = "local", within_days: int = 2, limit: int = 3) -> list
         cur = con.cursor()
         until = (date.today() + timedelta(days=max(0, int(within_days)))).isoformat()
         cur.execute(
-            "SELECT id, text, due_at FROM intents "
+            "SELECT id, text, due_at, progress, note FROM intents "
             "WHERE owner = ? AND status = 'open' AND due_at IS NOT NULL AND due_at <= ? "
             "ORDER BY due_at ASC, id ASC LIMIT ?",
             (owner or "local", until, int(limit)),
@@ -271,6 +283,35 @@ def practice_line(owner: str = "local") -> str:
         "绘本": "翻了几页绘本",
     }
     return table.get(t, f"为了那件事，查了点{t}的资料")
+
+
+def set_progress(intent_id: int, pct: int, note: str = "", owner: str = "local") -> bool:
+    """更新进度（0~100）。承诺不是一下子做完的 —— 练到一半、讲了一段，都算往前走。
+
+    pct >= 100 时顺便标完成。
+    """
+    try:
+        pct = max(0, min(100, int(pct)))
+    except Exception:
+        return False
+    try:
+        con = _conn()
+        cur = con.cursor()
+        if pct >= 100:
+            cur.execute(
+                "UPDATE intents SET progress=100, note=?, status='done', done_at=? WHERE id=?",
+                (note[:120], datetime.now().strftime("%Y-%m-%d %H:%M:%S"), int(intent_id)),
+            )
+        else:
+            cur.execute(
+                "UPDATE intents SET progress=?, note=? WHERE id=?",
+                (pct, note[:120], int(intent_id)),
+            )
+        con.commit()
+        con.close()
+        return True
+    except Exception:
+        return False
 
 
 def mark_done(intent_id: int) -> bool:
@@ -348,11 +389,16 @@ def upcoming(owner: str = "local", days: int = 7, limit: int = 3) -> list[dict]:
         cur = con.cursor()
         since = (date.today() - timedelta(days=max(1, days))).isoformat()
         cur.execute(
-            "SELECT id, text, due_at FROM intents WHERE owner = ? AND status = 'open' "
+            "SELECT id, text, due_at, progress, note FROM intents WHERE owner = ? AND status = 'open' "
             "AND (created_at >= ?) ORDER BY id DESC LIMIT ?",
             (owner or "local", since + " 00:00:00", int(limit)),
         )
-        rows = [dict(r) for r in cur.fetchall()]
+        rows = []
+        for r in cur.fetchall():
+            d = dict(r)
+            d["progress"] = int(d.get("progress") or 0)
+            d["note"] = d.get("note") or ""
+            rows.append(d)
         con.close()
         return rows
     except Exception:
