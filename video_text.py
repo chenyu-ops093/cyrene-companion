@@ -28,6 +28,10 @@ OUT_DIR = BASE / "data" / "videos"
 TTS_PY = Path(r"D:\XilianVoice\venv\Scripts\python.exe")
 ASR = BASE / "asr_worker.py"
 
+# 判断"这句是不是已经收尾"的字符集（以前只有引用没有定义，NameError 被外层 except 吞掉，
+# 结果整段断句逻辑其实一直没跑）
+_SENTENCE_END = "。！？!?…~～♪.,;"
+
 def _cookie_header() -> str:
     """从环境变量 / .env 里取 B 站 cookie（长视频需要登录才给完整音轨）。"""
     import os as _os

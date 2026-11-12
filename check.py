@@ -69,6 +69,27 @@ def step_syntax() -> None:
         record("语法", True, f"{len(targets)} 个脚本全部可编译")
 
 
+# ---------- 1.5 名字检查：用了但没定义/没导入 ----------
+def step_names() -> None:
+    """编译不会报"忘了 import"，异常又常被 except 吞掉 —— 这一类只能静态查。"""
+    try:
+        out = subprocess.run(
+            [sys.executable, os.path.join(BASE, "tools", "check_names.py")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            cwd=BASE, timeout=180,
+        )
+    except Exception as exc:
+        record("名字检查", False, f"跑不起来：{exc}")
+        return
+    tail = (out.stdout or "").strip().splitlines()
+    last = tail[-1] if tail else ""
+    if out.returncode == 0:
+        record("名字检查", True, last or "没有可疑名字")
+    else:
+        first = next((ln.strip() for ln in tail if "L" in ln and "未定义" in ln), "")
+        record("名字检查", False, first or last)
+
+
 # ---------- 2. 核心模块能不能 import ----------
 CORE = [
     "config", "json_store", "text_utils", "trace_log", "session_store",
@@ -268,7 +289,7 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="只列出会跑什么")
     ns = ap.parse_args()
 
-    plan = ["语法", "核心导入", "单元测试", "离线自检"]
+    plan = ["语法", "名字检查", "核心导入", "单元测试", "离线自检"]
     if ns.full:
         plan.append("接口自检")
     if ns.eval_run:
@@ -285,6 +306,7 @@ def main() -> int:
     print("昔涟 · 整仓体检")
     print("=" * 52)
     step_syntax()
+    step_names()
     step_imports()
     step_tests()
     step_selfcheck()
