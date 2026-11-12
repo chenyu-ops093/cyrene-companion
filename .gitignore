@@ -83,3 +83,4 @@ _*tmp*.py
 _tmp_*.py
 # 运行产物
 *.pid
+_tmp_*.db
