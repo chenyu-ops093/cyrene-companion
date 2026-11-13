@@ -1825,6 +1825,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
         # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
         _turn_deco = ""
+        _crisis_now = False   # 危机/风险那一轮：不发表情、不玩梗
+        _cold_now = False     # 被凶的那一轮：同理（后面按实际情况重算）
         try:
             # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
             _crisis_now = False
@@ -2759,6 +2761,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     record({"event": "density_fix"})
         except Exception:
             pass
+        # 危机/冷的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
+        # 放在分支派发之前，才能同时盖住 emotion_draft / fact_direct / 普通三条路。
+        if final_answer and (_crisis_now or _cold_now):
+            import re as _re_st
+
+            _stripped = _re_st.sub(r"\[[a-z_]+\]", "", str(final_answer)).strip()
+            if _stripped != final_answer:
+                record(
+                    {
+                        "event": "sticker_suppressed",
+                        "reason": "crisis" if _crisis_now else "cold",
+                    }
+                )
+                final_answer = _stripped
+
         # 情感类：不再二次润色 —— 草稿本身更真，润色容易变成套话
         if (_emo_early or _sting_now) and final_answer:
             record({"event": "output_mode", "mode": "emotion_draft", "chars": len(final_answer)})
@@ -2774,7 +2791,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             if _sb2.has_code(str(_h2.get("content") or "")):
                                 break
                             _since2 += 1
-                    if not _crisis_now and _sb2.should_add(task, _emo_out, since_last=_since2):
+                    _mode2 = "crisis" if _crisis_now else ""
+                    if _sb2.should_add(task, _emo_out, since_last=_since2, mode=_mode2):
                         _emo_out = ensure_sticker(_emo_out, task)
                 except Exception:
                     pass
@@ -2791,7 +2809,22 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         "chars": len(final_answer),
                     }
                 )
-                answer_stream = _single_stream(final_answer)
+                _fd_out = final_answer
+                if not (_crisis_now or _cold_now or _sting_now):
+                    try:
+                        import sticker_budget as _sb3
+
+                        _since3 = 0
+                        for _h3 in reversed(list(history or [])[-6:]):
+                            if isinstance(_h3, dict) and _h3.get("role") == "assistant":
+                                if _sb3.has_code(str(_h3.get("content") or "")):
+                                    break
+                                _since3 += 1
+                        if _sb3.should_add(task, _fd_out, since_last=_since3):
+                            _fd_out = ensure_sticker(_fd_out, task)
+                    except Exception:
+                        pass
+                answer_stream = _single_stream(_fd_out)
             else:
                 # 只在"用了工具"或"必须改写"时才让第二遍介入；否则草稿直接发
                 _tools_used = bool(seen_calls)
