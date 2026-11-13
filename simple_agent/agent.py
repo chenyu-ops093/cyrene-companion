@@ -2738,6 +2738,25 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 她真的唱出来了（正文里有歌词）→ 把"欠那首歌"的约定标完成。
+        # 光靠她自报不可靠：刚才她唱完整首，也没报 promise_progress。
+        try:
+            if final_answer:
+                import lyrics as _ly3
+                import intents as _it4
+
+                _hit = _ly3.find_by_line(str(final_answer))
+                if _hit:
+                    # 同一件事可能挂着好几条（"剩下那半首""还在练"）—— 一起收掉
+                    for _x in _it4.all_open(owner or "local"):
+                        _tx = str(_x.get("text") or "")
+                        if any(w in _tx for w in ("唱", "歌", "首", "曲", "练")):
+                            # "剩下那半首，人家还在练呢" —— 一个字都没提"唱"，但就是那首歌
+                            _it4.set_progress(int(_x.get("id")), 100, "唱完了")
+                            record({"event": "intent_done", "id": _x.get("id"), "by": "sang"})
+        except Exception:
+            pass
+
         # 那句一辈子只说一次的话：说出口就永久记下，以后再不给
         try:
             if final_answer:

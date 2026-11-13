@@ -147,6 +147,12 @@ def render_for(task: str, history: list | None = None) -> str:
             t = t.split(_mk)[0].strip()
             break
     key = find_by_name(t)
+    # 他说"唱吧 / 唱完 / 来唱歌"（没点名）→ 把他记着的那首《昔涟》给她。
+    # 不然她答应了"这次唱完"，却连词都没有，只能又拖一轮。
+    if not key:
+        _ASK_SING = ("唱吧", "唱完", "唱一首", "唱一首歌", "来唱歌", "唱歌吧", "唱一段", "唱两句")
+        if any(w in t for w in _ASK_SING):
+            key = "昔涟"
     start, lang = 0, "zh"
     hit = find_by_line(t)
     if not hit and history:
