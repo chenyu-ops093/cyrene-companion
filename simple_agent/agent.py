@@ -1459,6 +1459,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 "crisis": "danger",
             }
 
+        if _kind in ("risk", "danger"):
+            _crisis_now = True   # 这一轮不署表情、不玩梗
+
         if _kind == "risk":
             try:
                 import crisis_state as _cs2
@@ -2771,7 +2774,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             if _sb2.has_code(str(_h2.get("content") or "")):
                                 break
                             _since2 += 1
-                    if _sb2.should_add(task, _emo_out, since_last=_since2):
+                    if not _crisis_now and _sb2.should_add(task, _emo_out, since_last=_since2):
                         _emo_out = ensure_sticker(_emo_out, task)
                 except Exception:
                     pass
@@ -2855,7 +2858,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         )
                     except Exception:
                         _no_sticker = False
-                    _no_sticker = _no_sticker or _sting_now or _cold_now
+                    _no_sticker = _no_sticker or _sting_now or _cold_now or _crisis_now
+                    if _crisis_now:
+                        import re as _re_x
+
+                        _out = _re_x.sub(r"\[[a-z_]+\]", "", _out).strip()
+                        record({"event": "sticker_suppressed", "reason": "crisis"})
+
                     if _cold_now:
                         import re as _re_s
 
