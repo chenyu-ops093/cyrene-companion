@@ -1271,7 +1271,17 @@ for message in messages:
                     else:
                         st.error("小涟暂时不想说话呢，请稍后再试~")
     except Exception as exc:
+        # 原来这里只记日志，那条消息就整条不见了（看起来像"我发的没显示"）。
+        # 现在至少退化成纯文本，宁可难看也别吞掉。
         config.get_logger().warning("渲染消息 %s 失败：%s", message.get("id"), exc)
+        try:
+            with st.chat_message(role if role in ("user", "assistant") else "assistant"):
+                st.text(str(message.get("content") or ""))
+            trace_log.log_event(
+                {"event": "render_fallback", "message_id": message.get("id"), "error": str(exc)[:200]}
+            )
+        except Exception:
+            pass
 
 
 # ================= 接收用户输入 =================
