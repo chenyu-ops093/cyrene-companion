@@ -140,3 +140,31 @@ class ShapeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class StickerStripTest(unittest.TestCase):
+    """危机/冷/被冒犯那一轮：不管表情是谁加的，都要能剥掉。"""
+
+    def test_strip_removes_code(self):
+        from simple_agent.agent import strip_sticker_codes
+
+        self.assertEqual(strip_sticker_codes("人家在这儿呢。[curious]"), "人家在这儿呢。")
+        self.assertEqual(strip_sticker_codes("[happy]"), "")
+
+    def test_strip_keeps_normal_text(self):
+        from simple_agent.agent import strip_sticker_codes
+
+        txt = "晚安呀，伙伴。灯给你留着。"
+        self.assertEqual(strip_sticker_codes(txt), txt)
+
+    def test_cold_flag_computed_before_use(self):
+        """_cold_now 必须在剥离之前就有值（原来它在后面才算，剥离时永远是 False）。"""
+        import inspect
+        from simple_agent import agent as _a
+
+        src = inspect.getsource(_a.react)
+        i_cold = src.find("_cold_now = bool(_cm0.get")
+        i_strip = src.find("if final_answer and (_crisis_now or _cold_now or _sting_now)")
+        self.assertNotEqual(i_cold, -1, "_cold_now 没有提前算")
+        self.assertNotEqual(i_strip, -1, "剥离块不见了")
+        self.assertLess(i_cold, i_strip, "_cold_now 算得比剥离晚，剥离那一刻它永远 False")
+

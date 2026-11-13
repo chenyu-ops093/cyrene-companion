@@ -1312,6 +1312,14 @@ def _strip_her_day_claims(text: str, task: str) -> str:
         return text
 
 
+_STICKER_CODE_RE = __import__("re").compile(r"\[[a-z_]+\]")
+
+
+def strip_sticker_codes(text: str) -> str:
+    """把 [happy] 这类暗号从正文里摘掉（危机/冷/被冒犯的轮次用）。"""
+    return _STICKER_CODE_RE.sub("", str(text or "")).strip()
+
+
 def _build_turn_deco(task: str, history, session_id, owner) -> str:
     """每轮只算一次：tired / shape / soft_ok / proud。
 
@@ -1825,17 +1833,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
         # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
         _turn_deco = ""
-        _crisis_now = False   # 危机/风险那一轮：不发表情、不玩梗
-        _cold_now = False     # 被凶的那一轮：同理（后面按实际情况重算）
+        # 这一轮的"别发表情"标记：只在这里算一次，后面所有地方都读它。
+        # 之前 _cold_now 在 2870 才算，而剥离在 2766 —— 剥离那一刻它永远是 False，
+        # fact_direct 那条路也因此给"冷"放行了表情。
+        _crisis_now = False
+        _cold_now = False
+        try:
+            import crisis as _cr0
+            import cold_mood as _cm0
+
+            _crisis_now = _cr0.classify(task) in ("danger", "risk")
+            _cold_now = bool(_cm0.get(owner or "local")) or is_scolded(task)
+        except Exception:
+            pass
         try:
             # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
-            _crisis_now = False
-            try:
-                import crisis as _cr0
-
-                _crisis_now = _cr0.classify(task) in ("danger", "risk")
-            except Exception:
-                _crisis_now = False
             _turn_deco = "" if _crisis_now else _build_turn_deco(task, history, session_id, owner)
         except Exception:
             _turn_deco = ""
@@ -2761,17 +2773,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     record({"event": "density_fix"})
         except Exception:
             pass
-        # 危机/冷的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
+        # 危机/冷/被冒犯的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
         # 放在分支派发之前，才能同时盖住 emotion_draft / fact_direct / 普通三条路。
-        if final_answer and (_crisis_now or _cold_now):
-            import re as _re_st
-
-            _stripped = _re_st.sub(r"\[[a-z_]+\]", "", str(final_answer)).strip()
+        if final_answer and (_crisis_now or _cold_now or _sting_now):
+            _stripped = strip_sticker_codes(final_answer)
             if _stripped != final_answer:
                 record(
                     {
                         "event": "sticker_suppressed",
-                        "reason": "crisis" if _crisis_now else "cold",
+                        "reason": "crisis" if _crisis_now else ("cold" if _cold_now else "sting"),
                     }
                 )
                 final_answer = _stripped
@@ -2867,7 +2877,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     # 冷的时候、被凶的时候都不补暗号
                     # （补一个 [happy] 会把冷感一秒破掉；被骂还发表情更怪）
                     # 关键词只是快路；真正判断是模型自己在 JSON 里标的 cold
-                    _cold_now = bool(_cold_flag) or is_scolded(task)
+                    _cold_now = _cold_now or bool(_cold_flag) or is_scolded(task)
                     if _cold_now and not _sting_now:
                         record({"event": "cold_turn"})
                     # 尾巴上的你呢？这类发球句，尽量去掉（减少压迫感）
