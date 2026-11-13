@@ -150,8 +150,12 @@ def render_for(task: str, history: list | None = None) -> str:
     # 他说"唱吧 / 唱完 / 来唱歌"（没点名）→ 把他记着的那首《昔涟》给她。
     # 不然她答应了"这次唱完"，却连词都没有，只能又拖一轮。
     if not key:
-        _ASK_SING = ("唱吧", "唱完", "唱一首", "唱一首歌", "来唱歌", "唱歌吧", "唱一段", "唱两句")
-        if any(w in t for w in _ASK_SING):
+        # 只要他在说"唱"（再唱一遍 / 唱一次 / 唱歌 / 唱吧…）就给她那首《昔涟》。
+        # 之前只认几个固定说法，"再唱一次吧"一条都不命中 → 她手上没词，只能摆动作。
+        _ASK_SING = ("唱吧", "唱完", "唱歌", "唱一首", "唱一遍", "唱一次", "唱一段", "唱两句",
+                     "来唱", "再唱", "接着唱")
+        _not_sing = ("谁唱", "原唱", "什么歌", "歌词是谁")
+        if any(w in t for w in _ASK_SING) or ("唱" in t and not any(w in t for w in _not_sing)):
             key = "昔涟"
     start, lang = 0, "zh"
     hit = find_by_line(t)
