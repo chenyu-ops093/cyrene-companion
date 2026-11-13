@@ -2738,6 +2738,25 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 她这一轮又提了"还欠着"却没做到 → 记一次；提满 5 次自动收掉。
+        try:
+            if final_answer:
+                import lyrics as _ly4
+                import intents as _it5
+
+                _sang = bool(_ly4.find_by_line(str(final_answer)))
+                if not _sang:
+                    for _x in _it5.all_open(owner or "local"):
+                        _tx = str(_x.get("text") or "")
+                        if any(w in _tx for w in ("唱", "歌", "首", "曲")):
+                            _kw = [w for w in ("唱", "歌", "首", "曲", "练") if w in _tx]
+                            if _kw and any(w in str(final_answer) for w in _kw):
+                                _n = _it5.bump_mention(int(_x.get("id")))
+                                record({"event": "promise_mention", "id": _x.get("id"), "n": _n})
+                                break
+        except Exception:
+            pass
+
         # 她真的唱出来了（正文里有歌词）→ 把"欠那首歌"的约定标完成。
         # 光靠她自报不可靠：刚才她唱完整首，也没报 promise_progress。
         try:

@@ -168,3 +168,23 @@ class StickerStripTest(unittest.TestCase):
         self.assertNotEqual(i_strip, -1, "剥离块不见了")
         self.assertLess(i_cold, i_strip, "_cold_now 算得比剥离晚，剥离那一刻它永远 False")
 
+class PromiseMentionTest(unittest.TestCase):
+    """同一件答应过的事，提满 5 次就自己收掉。"""
+
+    def test_auto_drop_after_five(self):
+        import intents
+
+        got = intents.add("测试：等人家练熟了唱给你听哦", owner="mention-test")
+        if not got:
+            self.skipTest("已有同类约定，跳过")
+        iid = int(got["id"])
+        try:
+            for i in range(1, intents.MAX_MENTIONS):
+                n = intents.bump_mention(iid)
+                self.assertEqual(n, i)
+                self.assertIn(iid, [x["id"] for x in intents.all_open("mention-test")], f"第 {i} 次不该收")
+            intents.bump_mention(iid)
+            self.assertNotIn(iid, [x["id"] for x in intents.all_open("mention-test")], "第 5 次该收掉")
+        finally:
+            intents.mark_dropped(iid)
+

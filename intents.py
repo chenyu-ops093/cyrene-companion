@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS intents (
     done_at TEXT,
     source TEXT,
     progress INTEGER DEFAULT 0,
-    note TEXT
+    note TEXT,
+    mentions INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_intents_owner ON intents(owner, status);
 """
@@ -69,6 +70,8 @@ def _migrate(con) -> None:
             con.execute("ALTER TABLE intents ADD COLUMN progress INTEGER DEFAULT 0")
         if "note" not in cols:
             con.execute("ALTER TABLE intents ADD COLUMN note TEXT")
+        if "mentions" not in cols:
+            con.execute("ALTER TABLE intents ADD COLUMN mentions INTEGER DEFAULT 0")
         con.commit()
     except Exception:
         pass
@@ -327,6 +330,34 @@ def set_progress(intent_id: int, pct: int, note: str = "", owner: str = "local")
         return True
     except Exception:
         return False
+
+
+MAX_MENTIONS = 5   # 同一件答应过的事，最多主动提 5 次
+
+
+def bump_mention(intent_id: int) -> int:
+    """她又提了一次这件事。提满 5 次就自动收掉 —— 不再提，也不算出尔反尔。
+
+    为什么要有：她答应了"唱给你听"，却每次只说"还欠着呢"。
+    反复提比不提更伤人；提满次数就自己闭嘴，等真的做到再说。
+    """
+    try:
+        con = _conn()
+        cur = con.cursor()
+        cur.execute("UPDATE intents SET mentions = COALESCE(mentions,0) + 1 WHERE id=?", (int(intent_id),))
+        cur.execute("SELECT mentions FROM intents WHERE id=?", (int(intent_id),))
+        row = cur.fetchone()
+        n = int(row[0] or 0) if row else 0
+        if n >= MAX_MENTIONS:
+            cur.execute(
+                "UPDATE intents SET status='dropped', done_at=?, note=? WHERE id=?",
+                (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), f"提了 {n} 次都没做到，不再提", int(intent_id)),
+            )
+        con.commit()
+        con.close()
+        return n
+    except Exception:
+        return 0
 
 
 def mark_done(intent_id: int) -> bool:
