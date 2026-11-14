@@ -443,6 +443,19 @@ class ContextBuilder:
                 return str(item.get("updated_at") or "")[:10] != _today
 
             _kept = [it for it in known if not _stale_day_fact(it)]
+
+            # 提够了/结过的旧事：不再主动塞给她（他明确问"你记得…"时才给）
+            try:
+                import fact_touch as _ft
+
+                _ask_all_now = any(
+                    w in str(task or "")
+                    for w in ("你记得", "还记得", "记不记得", "你记着", "关于我")
+                )
+                if not _ask_all_now:
+                    _kept = [it for it in _kept if str(it.get("status") or "open") == "open"]
+            except Exception:
+                pass
             if len(_kept) != len(known):
                 try:
                     import config as _cfg

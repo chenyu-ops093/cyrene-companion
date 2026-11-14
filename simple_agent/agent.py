@@ -2787,6 +2787,27 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 她提到了哪件旧事 → 记一次；提满 2 次就结掉，以后不主动提
+        try:
+            if final_answer:
+                import fact_touch as _ft2
+
+                _settled2 = _ft2.touch(owner or "local", str(final_answer))
+                if _settled2:
+                    record({"event": "fact_mentioned_settled", "keys": _settled2})
+        except Exception:
+            pass
+
+        # 他这句在回答"好多了/不做了" → 给相关旧事补上最新动态
+        try:
+            import fact_touch as _ft3
+
+            _upd = _ft3.settle_by_answer(owner or "local", str(task or ""))
+            if _upd:
+                record({"event": "fact_updated", "keys": _upd})
+        except Exception:
+            pass
+
         # 那句一辈子只说一次的话：说出口就永久记下，以后再不给
         try:
             if final_answer:

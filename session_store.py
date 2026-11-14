@@ -673,8 +673,9 @@ class SessionStore:
     def list_facts(self, owner: str, limit: int = 40) -> list[dict]:
         """取出这个伙伴的所有事实（按最近更新在前）。"""
         rows = self._rows(
-            "SELECT key, value, updated_at, source_turn FROM facts WHERE owner = ? "
-            "ORDER BY updated_at DESC LIMIT ?",
+            "SELECT key, value, updated_at, source_turn, "
+            "COALESCE(status,'open') AS status, COALESCE(mentions,0) AS mentions "
+            "FROM facts WHERE owner = ? ORDER BY updated_at DESC LIMIT ?",
             (owner or "local", max(1, int(limit))),
         )
         out = []
@@ -687,6 +688,8 @@ class SessionStore:
                     "value": row["value"],
                     "updated_at": row.get("updated_at"),
                     "source_turn": row.get("source_turn"),
+                    "status": row.get("status") or "open",
+                    "mentions": int(row.get("mentions") or 0),
                 }
             )
         return out

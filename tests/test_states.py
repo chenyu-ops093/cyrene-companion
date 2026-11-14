@@ -255,3 +255,41 @@ class FactSettleTest(unittest.TestCase):
         store.upsert_fact(self.OWNER, "睡眠状况", "常做焦虑的梦")
         self.assertEqual(fact_settle.settle(self.OWNER, "今天天气不错"), [])
 
+class FactTouchTest(unittest.TestCase):
+    """旧事提两次就结；他说"好多了"要补最新动态。"""
+
+    OWNER = "touch-test"
+
+    def tearDown(self):
+        import sqlite3
+
+        import config
+
+        con = sqlite3.connect(str(config.SESSION_DB))
+        con.execute("DELETE FROM facts WHERE owner=?", (self.OWNER,))
+        con.commit()
+        con.close()
+
+    def test_two_mentions_settle(self):
+        from session_store import store
+        import fact_touch
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "最近常做焦虑的梦")
+        fact_touch.touch(self.OWNER, "你上次说常做焦虑的梦，现在还这样吗")
+        got = {x["key"]: x["status"] for x in store.list_facts(self.OWNER)}
+        self.assertEqual(got["睡眠状况"], "open", "第一次提不该结")
+        settled = fact_touch.touch(self.OWNER, "人家记得你常做焦虑的梦呀")
+        self.assertIn("睡眠状况", settled, "第二次提该结掉")
+        got = {x["key"]: x["status"] for x in store.list_facts(self.OWNER)}
+        self.assertEqual(got["睡眠状况"], "settled")
+
+    def test_answer_updates_value(self):
+        from session_store import store
+        import fact_touch
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "最近常做焦虑的梦")
+        got = fact_touch.settle_by_answer(self.OWNER, "好多了，不做了")
+        self.assertTrue(got)
+        val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["睡眠状况"]
+        self.assertIn("他说", val)
+
