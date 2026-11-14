@@ -214,3 +214,44 @@ class AskOnceTest(unittest.TestCase):
         new, dropped = ask_once.drop_repeated_questions(txt, [])
         self.assertEqual((new, dropped), (txt, ""))
 
+class FactSettleTest(unittest.TestCase):
+    """他说"好多了"，状态类事实要跟着改；回忆类（梦境内容）不能动。"""
+
+    OWNER = "settle-test"
+
+    def tearDown(self):
+        import sqlite3
+
+        import config
+
+        con = sqlite3.connect(str(config.SESSION_DB))
+        con.execute("DELETE FROM facts WHERE owner=?", (self.OWNER,))
+        con.commit()
+        con.close()
+
+    def test_state_fact_settled(self):
+        from session_store import store
+        import fact_settle
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "最近常做焦虑的梦")
+        got = fact_settle.settle(self.OWNER, "最近好些啦，真的安稳了")
+        self.assertTrue(got, "状态事实没被结掉")
+        val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["睡眠状况"]
+        self.assertIn("好多了", val)
+
+    def test_memory_fact_untouched(self):
+        from session_store import store
+        import fact_settle
+
+        store.upsert_fact(self.OWNER, "梦境内容", "梦见与女孩合唱")
+        fact_settle.settle(self.OWNER, "最近好些啦")
+        val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["梦境内容"]
+        self.assertEqual(val, "梦见与女孩合唱")
+
+    def test_no_better_word_no_change(self):
+        from session_store import store
+        import fact_settle
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "常做焦虑的梦")
+        self.assertEqual(fact_settle.settle(self.OWNER, "今天天气不错"), [])
+

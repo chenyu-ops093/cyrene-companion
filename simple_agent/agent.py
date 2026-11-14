@@ -1504,6 +1504,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         pass
 
     history = history or []
+
+    # 他说"好多了/安稳了" → 把对应的状态事实结掉（不然她每轮都看到旧的不安）
+    try:
+        import fact_settle as _fs
+
+        _settled = _fs.settle(owner or "local", task or "")
+        if _settled:
+            trace_log.log_event({"event": "fact_settled", "keys": _settled}, turn_id=turn_id)
+    except Exception:
+        pass
+
     trace: list[dict] = []
 
     # 政治/时政：硬拦（不表态、不站队、不预测）
