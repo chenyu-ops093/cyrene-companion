@@ -2811,6 +2811,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     record({"event": "density_fix"})
         except Exception:
             pass
+        # 同一个问题别问第二遍（"睡得怎么样"已经问过两轮了，别换个说法再问）
+        try:
+            if final_answer:
+                import ask_once as _aq
+
+                _new, _dropped = _aq.drop_repeated_questions(final_answer, history)
+                if _dropped and _new.strip():
+                    record({"event": "question_deduped", "quote": _dropped[:40]})
+                    final_answer = _new
+        except Exception:
+            pass
+
         # 危机/冷/被冒犯的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
         # 放在分支派发之前，才能同时盖住 emotion_draft / fact_direct / 普通三条路。
         if final_answer and (_crisis_now or _cold_now or _sting_now):

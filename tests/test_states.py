@@ -188,3 +188,29 @@ class PromiseMentionTest(unittest.TestCase):
         finally:
             intents.mark_dropped(iid)
 
+class AskOnceTest(unittest.TestCase):
+    """同一个问题别问第二遍（她会把同一个问题换三种说法问）。"""
+
+    def test_same_question_dropped(self):
+        import ask_once
+
+        hist = [{"role": "assistant", "content": "是最近好些了，还是两样都有？"}]
+        new, dropped = ask_once.drop_repeated_questions("那就好呀。是最近真的安稳了，还是两样都有呢？", hist)
+        self.assertTrue(dropped, "重复问句没被删")
+        self.assertNotIn("？", new)
+
+    def test_different_question_kept(self):
+        import ask_once
+
+        hist = [{"role": "assistant", "content": "是最近好些了，还是两样都有？"}]
+        new, dropped = ask_once.drop_repeated_questions("晚饭吃了吗？", hist)
+        self.assertFalse(dropped)
+        self.assertIn("晚饭吃了吗", new)
+
+    def test_no_history_no_change(self):
+        import ask_once
+
+        txt = "在呀，今天过得怎么样？"
+        new, dropped = ask_once.drop_repeated_questions(txt, [])
+        self.assertEqual((new, dropped), (txt, ""))
+
