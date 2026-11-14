@@ -72,7 +72,10 @@ CREATE TABLE IF NOT EXISTS facts (
     value       TEXT NOT NULL,
     owner       TEXT NOT NULL DEFAULT 'local',
     updated_at  TEXT NOT NULL,
-    source_turn TEXT
+    source_turn TEXT,
+    status          TEXT NOT NULL DEFAULT 'open',
+    mentions        INTEGER DEFAULT 0,
+    last_mentioned  TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -302,6 +305,18 @@ class _SqliteBackend:
     def init_schema(self) -> bool:
         with self._lock:
             self.conn.executescript(SCHEMA)
+            # 老库补列（facts 的 status / mentions / last_mentioned）
+            try:
+                cols = {r[1] for r in self.conn.execute("PRAGMA table_info(facts)")}
+                for name, ddl in (
+                    ("status", "TEXT NOT NULL DEFAULT 'open'"),
+                    ("mentions", "INTEGER DEFAULT 0"),
+                    ("last_mentioned", "TEXT"),
+                ):
+                    if name not in cols:
+                        self.conn.execute(f"ALTER TABLE facts ADD COLUMN {name} {ddl}")
+            except Exception:
+                pass
             self.conn.commit()
         return True
 
