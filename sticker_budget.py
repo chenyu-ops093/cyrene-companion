@@ -51,6 +51,5 @@ def should_add(task: str, answer: str, since_last: int = 0, mode: str = "") -> b
         return True                       # 他先发的表情
     if any(w in str(task or "") for w in HIGH_MOOD):
         return True
-    if since_last >= 2:
-        return True                       # 封顶：别彻底没有
+    # 不再"连续两轮没带就补一个"——表情该由情绪决定，不该按轮数打卡
     return False
