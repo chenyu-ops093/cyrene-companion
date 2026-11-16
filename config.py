@@ -90,7 +90,10 @@ DEFAULT_WEATHER_HOST = "https://kx3aatg55n.re.qweatherapi.com"
 # --------------------------------------------------------------------------
 SUMMARY_EVERY_USER_TURNS = 6      # 每积累多少轮用户对话生成一次中期总结
 SUMMARY_INPUT_MAX_CHARS = 6000    # 生成总结时最多喂给模型多少字
-PROMPT_HISTORY_SLICE = (-4, -1)   # 传给 agent 的短期历史窗口（保持原有行为）
+PROMPT_HISTORY_SLICE = (-14, -1)  # 传给 agent 的短期历史窗口
+# 原来只有 3 条（-4,-1）。她因此看不到自己上一轮问过什么，
+# 同一个问题隔几轮就又问一遍（"一起睡那件事"问了三次就是这么来的）。
+# 历史在提示词的尾部（缓存边界之后），放宽不影响前缀缓存。
 MEMORY_SCOPE_SHARED = "shared"    # 长期记忆范围：跨会话共享（她能一直记得你）
 MEMORY_SCOPE_SESSION = "session"  # 长期记忆范围：只在本会话里回忆
 TTS_ENABLED = True
