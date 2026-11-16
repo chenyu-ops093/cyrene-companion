@@ -958,10 +958,12 @@ with st.sidebar:
                 st.caption("还什么都没记呢 —— 跟她说「我最喜欢雾霾蓝」这种，她会自己记下来。")
             else:
                 st.caption("这些是她自己记下来的、关于你的事实（每轮都会带上，不靠检索）。记错了就删掉：")
-                for item in known_facts:
+                for _i, item in enumerate(known_facts):
                     col_text, col_btn = st.columns([5, 1])
                     col_text.markdown(f"**{item['key']}**：{item['value']}")
-                    if col_btn.button("✕", key=f"del_fact_{item['key']}", help="删掉这条"):
+                    # key 要唯一：历史上有两条同名事实（"喜欢的颜色" / "local::喜欢的颜色"），
+                    # 只按 key 名字建 widget 会撞车 → StreamlitDuplicateElementKey
+                    if col_btn.button("✕", key=f"del_fact_{_i}_{item['key']}", help="删掉这条"):
                         store.delete_fact("local", item["key"])
                         st.rerun()
 
