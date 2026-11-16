@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-_SPLIT = re.compile(r"(?<=[。！？!?])")
+_SPLIT = re.compile(r"(?<=[。！？!?])|(?=对了[，,])")
 _Q = re.compile(r"[？?]\s*$")
 
 
@@ -50,15 +50,26 @@ def _norm(s: str) -> str:
     return re.sub(r"[，。！？、~～…♪\s]", "", str(s or ""))
 
 
-def drop_repeated_questions(answer: str, history: list | None, min_overlap: int = 6) -> tuple[str, str]:
-    """把"和最近几轮问过的重复"的问句删掉。返回 (新文本, 被删的问句)。"""
+def drop_repeated_questions(
+    answer: str,
+    history: list | None,
+    min_overlap: int = 6,
+    settled: list[str] | None = None,
+) -> tuple[str, str]:
+    """把"和最近几轮问过的重复"的问句删掉。返回 (新文本, 被删的问句)。
+
+    settled：已经确认过的话题（"亲密愿望：伴侣关系和一起睡都算"这种）。
+             问句里只要提到这些话题，也算旧话重提 —— 她就是这样反复核对同一件事的。
+    """
     old: list[str] = []
     for h in list(history or [])[-8:]:
         if isinstance(h, dict) and h.get("role") == "assistant":
             old.extend(questions(str(h.get("content") or "")))
-    if not old:
+    # 注意：不能因为"历史里没有问句"就直接返回 —— settled 话题也要用上
+    if not old and not settled:
         return answer, ""
     olds = [_norm(x) for x in old]
+    settled_norm = [_norm(x) for x in (settled or []) if _norm(x)]
     kept: list[str] = []
     dropped = ""
     for s in _SPLIT.split(str(answer or "")):
@@ -67,7 +78,16 @@ def drop_repeated_questions(answer: str, history: list | None, min_overlap: int 
             continue
         if _Q.search(seg):
             cur = _norm(seg)
-            if any(_lcsub(cur, o) >= min_overlap for o in olds if o):
+            hit_old = any(_lcsub(cur, o) >= min_overlap for o in olds if o)
+            # 短问句（"是改了吗？"）跟旧问句重合不到 6 个字，但只要提到已确认的话题就算
+            def _grams(x: str) -> set[str]:
+                return {x[i : i + 2] for i in range(len(x) - 1)}
+
+            _cg = _grams(cur)
+            hit_settled = any(
+                _lcsub(cur, s) >= 4 or len(_cg & _grams(s)) >= 3 for s in settled_norm
+            )
+            if hit_old or hit_settled:
                 dropped = seg
                 continue
         kept.append(seg)

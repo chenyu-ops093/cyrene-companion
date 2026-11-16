@@ -2848,7 +2848,20 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if final_answer:
                 import ask_once as _aq
 
-                _new, _dropped = _aq.drop_repeated_questions(final_answer, history)
+                _settled_topics = []
+                try:
+                    from session_store import store as _fs3
+
+                    _settled_topics = [
+                        str(_x.get("key") or "").split("::")[-1] + "：" + str(_x.get("value") or "")[:30]
+                        for _x in _fs3.list_facts(owner or "local", limit=40)
+                        if str(_x.get("status") or "open") == "settled"
+                    ]
+                except Exception:
+                    _settled_topics = []
+                _new, _dropped = _aq.drop_repeated_questions(
+                    final_answer, history, settled=_settled_topics
+                )
                 if _dropped and _new.strip():
                     record({"event": "question_deduped", "quote": _dropped[:40]})
                     final_answer = _new

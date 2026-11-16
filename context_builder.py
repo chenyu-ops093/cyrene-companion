@@ -536,6 +536,28 @@ class ContextBuilder:
                 "</partner_facts>\n"
             )
 
+        # 1.35 已经确认过的事：他答过了，别再回头核对
+        try:
+            from session_store import store as _fstore2
+
+            _settled = [it for it in _fstore2.list_facts(owner or "local", limit=40)
+                        if str(it.get("status") or "open") == "settled"]
+            if _settled:
+                _lines = []
+                for _it in _settled[:6]:
+                    _k = str(_it.get("key") or "").split("::")[-1]
+                    _v = str(_it.get("value") or "")[:40]
+                    _lines.append(f"- {_k}：{_v}")
+                facts_block = facts_block + (
+                    "\n<settled_facts>\n"
+                    "【这些已经问过、他也答过了——别再去确认一遍】\n"
+                    + "\n".join(_lines)
+                    + "\n（他要是自己再提起，就跟着说；他没提，就别翻出来核对。）\n"
+                    "</settled_facts>\n"
+                )
+        except Exception:
+            pass
+
         # 1.4 她的日记（只给最近的摘要，让她能自然提起"前几天人家写过…"）
         diary_block = ""
         try:

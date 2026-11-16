@@ -293,3 +293,23 @@ class FactTouchTest(unittest.TestCase):
         val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["睡眠状况"]
         self.assertIn("他说", val)
 
+class SettledTopicTest(unittest.TestCase):
+    """已经确认过的话题，她再问就是旧话重提（哪怕换个说法、哪怕没历史）。"""
+
+    def test_question_about_settled_topic_dropped(self):
+        import ask_once
+
+        settled = ["亲密愿望：伴侣关系和一起睡都算"]
+        ans = "对了，你说的「一起睡和伴侣关系算一件事」，是改了口，还是两样都喜欢呀？"
+        new, dropped = ask_once.drop_repeated_questions(ans, [], settled=settled)
+        self.assertTrue(dropped, "settled 话题的追问没被删")
+        self.assertNotIn("？", new)
+
+    def test_other_question_kept_when_settled(self):
+        import ask_once
+
+        settled = ["亲密愿望：伴侣关系和一起睡都算"]
+        new, dropped = ask_once.drop_repeated_questions("晚饭吃了吗？", [], settled=settled)
+        self.assertFalse(dropped)
+        self.assertIn("晚饭吃了吗", new)
+
