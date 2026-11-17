@@ -366,3 +366,20 @@ class DedupeGuardTest(unittest.TestCase):
         self.assertIn("question_dedup_skipped", src, "缺『别削秃』的护栏")
         self.assertIn("_orig_len", src, "缺长度比较")
 
+class DedupeKeepsStatementTest(unittest.TestCase):
+    """删问句别连带删解释（"老婆是你逗人家的…——哪个记混了？"）。"""
+
+    def test_statement_survives(self):
+        import ask_once
+
+        orig = (
+            "人家没记混呀。老婆是你逗人家的，妈妈是你撒娇时喊的，"
+            "「小笨涟」是玩笑，「昔涟」是正经叫的——哪个记混了？"
+        )
+        new, dropped = ask_once.drop_repeated_questions(
+            orig, [{"role": "assistant", "content": "哪个记混了？"}]
+        )
+        self.assertEqual(dropped.strip(), "哪个记混了？")
+        self.assertIn("老婆是你逗人家的", new, "解释被连带删掉了")
+        self.assertGreater(len(new), 30)
+

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 
-_SPLIT = re.compile(r"(?<=[。！？!?])|(?=对了[，,])")
+# 句读之外，还要在"——"和"；"处断开：
+# 否则"解释一大段——哪个记混了？"会被当成一个问句，一删全删（11-17 那次）。
+_SPLIT = re.compile(r"(?<=[。！？!?])|(?=对了[，,])|(?<=——)|(?<=；)")
 _Q = re.compile(r"[？?]\s*$")
 
 
@@ -78,7 +80,12 @@ def drop_repeated_questions(
             continue
         if _Q.search(seg):
             cur = _norm(seg)
-            hit_old = any(_lcsub(cur, o) >= min_overlap for o in olds if o)
+            # 短问句（"哪个记混了？"）去掉标点只有 5 个字，够不到 6 的门槛 —— 完全一样就算重复
+            hit_old = any(
+                (_lcsub(cur, o) >= min_overlap) or (len(cur) <= 8 and cur == o)
+                for o in olds
+                if o
+            )
             # 短问句（"是改了吗？"）跟旧问句重合不到 6 个字，但只要提到已确认的话题就算
             def _grams(x: str) -> set[str]:
                 return {x[i : i + 2] for i in range(len(x) - 1)}
