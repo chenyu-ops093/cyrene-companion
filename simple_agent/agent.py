@@ -2802,7 +2802,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         try:
             import fact_touch as _ft3
 
-            _upd = _ft3.settle_by_answer(owner or "local", str(task or ""))
+            _hers_last = ""
+            for _h in reversed(list(history or [])[-4:]):
+                if isinstance(_h, dict) and _h.get("role") == "assistant":
+                    _hers_last = str(_h.get("content") or "")
+                    break
+            _upd = _ft3.settle_by_answer(owner or "local", _hers_last + " " + str(task or ""))
             if _upd:
                 record({"event": "fact_updated", "keys": _upd})
         except Exception:

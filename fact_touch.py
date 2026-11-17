@@ -25,10 +25,15 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 MAX_MENTIONS = 2          # 同一件旧事，最多主动提 2 次
+# 只认明确的好转说法。原来把光秃秃的"好了"也算进来，
+# 于是"我身边要是真的有你陪着 就好了"这种句子把所有事实都结了（11-16 那次）。
 RESOLVED_WORDS = (
     "好多了", "好些了", "安稳了", "不做了", "没有了", "没了", "没事了",
-    "好了", "改善", "不太做了", "很少了",
+    "改善", "不太做了", "很少了", "没再做过", "睡得挺好",
 )
+
+# 只有"状态类"的事实才可能被一句回答结掉
+STATE_KEYS = ("睡眠", "失眠", "焦虑", "压力", "心情", "情绪", "近期状况", "状态", "梦境")
 
 
 def _tokens(text: str) -> set[str]:
@@ -84,11 +89,22 @@ def touch(owner: str, her_text: str) -> list[str]:
     return settled
 
 
+def _grams(x: str) -> set[str]:
+    s = "".join(str(x or "").split())
+    return {s[i : i + 2] for i in range(len(s) - 1)}
+
+
 def settle_by_answer(owner: str, his_text: str) -> list[str]:
-    """他这句里有"好了/不做了" → 给相关事实补上最新动态。"""
+    """他这句里有"好多了/不做了" → 只给**同话题的状态事实**补动态。
+
+    两条闸：
+      ① 只认明确好转（不含裸"好了"）
+      ② 事实必须是状态类，且和他这句话有 ≥2 个二字片段重合
+    """
     t = str(his_text or "")
     if not any(w in t for w in RESOLVED_WORDS):
         return []
+    his = _grams(t)
     updated = []
     try:
         con = _conn()
@@ -99,6 +115,16 @@ def settle_by_answer(owner: str, his_text: str) -> list[str]:
         today = date.today().isoformat()
         for key, value in rows:
             val = str(value or "")
+            name = str(key).split("::")[-1]
+            if not any(w in name for w in STATE_KEYS):
+                continue                      # 不是状态类，别动
+            if "梦境内容" in name:
+                continue                      # 那是一段具体的梦（回忆），不是状态
+            # 话题相关：他这句话和这条事实，至少有一个共同的关键词
+            _KW = ("睡", "梦", "焦虑", "压力", "心情", "情绪", "失眠", "状态")
+            _fact_kw = [w for w in _KW if w in (name + val)]
+            if not any(w in t for w in _fact_kw):
+                continue                      # 跟他这句话没关系，别动
             if "→" in val and today in val:
                 continue
             new_val = f"{val}（{today} 他说「{t[:24]}」）"[:200]

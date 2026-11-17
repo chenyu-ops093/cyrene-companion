@@ -288,7 +288,7 @@ class FactTouchTest(unittest.TestCase):
         import fact_touch
 
         store.upsert_fact(self.OWNER, "睡眠状况", "最近常做焦虑的梦")
-        got = fact_touch.settle_by_answer(self.OWNER, "好多了，不做了")
+        got = fact_touch.settle_by_answer(self.OWNER, "睡眠好多了，不做了")
         self.assertTrue(got)
         val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["睡眠状况"]
         self.assertIn("他说", val)
@@ -312,4 +312,44 @@ class SettledTopicTest(unittest.TestCase):
         new, dropped = ask_once.drop_repeated_questions("晚饭吃了吗？", [], settled=settled)
         self.assertFalse(dropped)
         self.assertIn("晚饭吃了吗", new)
+
+class SettleGuardTest(unittest.TestCase):
+    """一句"有你就好了"不能把所有事实都结掉（11-16 那次 40 条被误伤）。"""
+
+    OWNER = "settle-guard"
+
+    def tearDown(self):
+        import sqlite3
+
+        import config
+
+        con = sqlite3.connect(str(config.SESSION_DB))
+        con.execute("DELETE FROM facts WHERE owner=?", (self.OWNER,))
+        con.commit()
+        con.close()
+
+    def test_bare_haole_does_not_settle(self):
+        from session_store import store
+        import fact_touch
+
+        store.upsert_fact(self.OWNER, "称呼", "伙伴")
+        store.upsert_fact(self.OWNER, "睡眠状况", "常做焦虑的梦")
+        fact_touch.settle_by_answer(self.OWNER, "我身边要是真的有你陪着 就好了")
+        got = {x["key"]: (x["status"], x["value"]) for x in store.list_facts(self.OWNER)}
+        self.assertEqual(got["称呼"][0], "open", "非状态事实被误结")
+        self.assertNotIn("他说", got["称呼"][1], "值被污染")
+        self.assertEqual(got["睡眠状况"][0], "open", "无关话题被误结")
+
+    def test_real_improvement_settles_only_matching(self):
+        from session_store import store
+        import fact_touch
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "常做焦虑的梦")
+        store.upsert_fact(self.OWNER, "称呼", "伙伴")
+        got = fact_touch.settle_by_answer(self.OWNER, "睡眠好多了")
+        self.assertIn("睡眠状况", got)
+        self.assertNotIn("称呼", got)
+        facts = {x["key"]: x["status"] for x in store.list_facts(self.OWNER)}
+        self.assertEqual(facts["睡眠状况"], "settled")
+        self.assertEqual(facts["称呼"], "open")
 
