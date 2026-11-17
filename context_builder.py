@@ -607,6 +607,18 @@ class ContextBuilder:
             import her_wants as _hw
 
             wants_block = _hw.render()
+            # 消音话题（说过太多次的）也别从"她自己想做的事"里冒出来
+            try:
+                import topic_mute as _tmw
+
+                _mw = []
+                for _m in _tmw.muted(owner or "local"):
+                    _mw.extend(_tmw.TOPICS.get(_m, ()))
+                if _mw and wants_block:
+                    _kept = [ln for ln in wants_block.splitlines() if not any(w in ln for w in _mw)]
+                    wants_block = "\n".join(_kept)
+            except Exception:
+                pass
         except Exception:
             wants_block = ""
 
