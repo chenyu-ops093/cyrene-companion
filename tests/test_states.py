@@ -353,3 +353,16 @@ class SettleGuardTest(unittest.TestCase):
         self.assertEqual(facts["睡眠状况"], "settled")
         self.assertEqual(facts["称呼"], "open")
 
+class DedupeGuardTest(unittest.TestCase):
+    """追问去重不能把整条回复削秃（11-17 23:16 只剩"人家没记混呀。"六个字）。"""
+
+    def test_guard_exists_in_agent(self):
+        import inspect
+
+        from simple_agent import agent as _a
+
+        # 那段代码不在 react 本身里（react 是外壳），所以看整个模块
+        src = inspect.getsource(_a)
+        self.assertIn("question_dedup_skipped", src, "缺『别削秃』的护栏")
+        self.assertIn("_orig_len", src, "缺长度比较")
+

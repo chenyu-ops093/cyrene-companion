@@ -2868,8 +2868,22 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     final_answer, history, settled=_settled_topics
                 )
                 if _dropped and _new.strip():
-                    record({"event": "question_deduped", "quote": _dropped[:40]})
-                    final_answer = _new
+                    # 别把整条消息削秃：她要是一整句都带着问句（"…——哪个记混了？"），
+                    # 删掉那半句就只剩"人家没记混呀。"六个字了（11-17 23:16 那次）。
+                    _orig_len = len(str(final_answer).strip())
+                    _keep_len = len(_new.strip())
+                    if _keep_len >= 15 and _keep_len >= _orig_len * 0.5:
+                        record({"event": "question_deduped", "quote": _dropped[:40]})
+                        final_answer = _new
+                    else:
+                        record(
+                            {
+                                "event": "question_dedup_skipped",
+                                "quote": _dropped[:40],
+                                "orig": _orig_len,
+                                "kept": _keep_len,
+                            }
+                        )
         except Exception:
             pass
 
