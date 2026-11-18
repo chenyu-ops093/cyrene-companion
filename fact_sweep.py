@@ -94,7 +94,16 @@ def sweep(owner: str, messages: list[dict]) -> dict:
     got = data.get("facts") if isinstance(data, dict) else None
     if not isinstance(got, dict) or not got:
         return {}
-    return facts_apply.apply(owner or "local", got)
+    res = facts_apply.apply(owner or "local", got)
+    # 两条说法撞在一起时，顺手judge一下（sweep 本来就在后台线程里，不挡回复）
+    try:
+        import fact_judge
+
+        if (res or {}).get("conflicts"):
+            fact_judge.maybe_run(owner or "local")
+    except Exception:
+        pass
+    return res
 
 
 def maybe_sweep(owner: str, messages: list[dict]) -> None:

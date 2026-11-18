@@ -7,9 +7,15 @@
 
 规则
     · 新事实 → 直接存
-    · 同一条事实说法不一样 → **不覆盖**，记成待确认（下一轮她会问一句）
-    · 他确认（同一说法再出现一次）→ 覆盖
-    · 之前的待确认不是这件事 → 清掉
+    · 同一**话题**换了键名（「称呼偏好」→「逗人称呼」）→ 合并进正名（见 fact_topic）
+    · 同一个键、两种说法 → **先合并记下、不问**，把这一对丢给 fact_judge 后台判：
+        判成"改口"才挂一次问；判成"并存/同义"就静默合并
+    · 比新旧之前先剥尾注：值尾巴上的"（…他说「…」）"不算改口
+    · 他明确重申了新说法（待确认里那条）→ 直接采纳
+
+为什么不在这里问
+    "是不是冲突"是语义判断。"同一个键、值不一样"并不等于改口：
+    撒娇叫妈妈 / 平时叫伙伴 是并存，不是二选一。代码判不了，判了就会反复问。
 """
 
 from __future__ import annotations
@@ -38,8 +44,14 @@ def _existing(owner: str) -> dict[str, str]:
 
 
 def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
-    """返回 {"saved": {...}, "conflicts": {...}}。"""
+    """返回 {"saved": {...}, "conflicts": {...}}。
+
+    conflicts 不再表示"待问"，而是"同一个键出现了两种说法，已合并、等后台判"。
+    调用方据此开一个判官线程即可（见 fact_judge.run_in_background）。
+    """
     import fact_conflict
+    import fact_judge
+    import fact_topic
 
     owner = owner or "local"
     saved: dict[str, str] = {}
@@ -53,28 +65,61 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
         val = str(v or "").strip()[:80]
         if not key or not val:
             continue
-        old = cur.get(key, "")
-        if old and old != val:
-            _pend = fact_conflict.get(owner) or {}
-            # 已经问过他一次了，他还坚持这个说法 → 当成确认，直接改
-            if (
-                _pend.get("key") == key
-                and _pend.get("new") == val
-                and int(_pend.get("asked") or 0) >= 1
+
+        # 同一话题只用一条：认得出是哪个话题，就合并进正名，不建冲突
+        # （称呼这种"说过就算了"的，合并完标 settled；口味这种并存的，留在 open 让人自然提起）
+        topic = fact_topic.topic_of(key, val)
+        if topic:
+            prev = fact_topic.find(owner, topic)
+            merged = fact_topic.merge(prev[1] if prev else "", val, topic)
+            canon = fact_topic.canonical_key(topic)
+            if fact_topic.remember(
+                owner, canon, merged, settled=fact_topic.never_ask(topic)
             ):
+                saved[canon] = merged
+                cur[canon] = merged
+            continue
+
+        old = cur.get(key, "")
+        # 尾注不算说法："/伙伴（…他说「…」）/" 和 "/伙伴/" 是同一句话
+        old_bare = fact_topic.strip_note(old)
+        val_bare = fact_topic.strip_note(val)
+        _pend = fact_conflict.get(owner) or {}
+        _pend_same = (
+            str(_pend.get("key") or "") == key
+            and fact_topic.strip_note(_pend.get("new")) == val_bare
+        )
+
+        if old_bare and val_bare and val_bare == old_bare:
+            # 他说还是原来那个 → 老的待确认可以收了
+            if str(_pend.get("key") or "") == key:
                 fact_conflict.clear(owner)
-            elif fact_conflict.is_confirmation(owner, key, val, turn_id or ""):
-                fact_conflict.clear(owner)
-            else:
-                fact_conflict.set_pending(owner, key, old, val, turn_id or "")
-                conflicts[key] = (old, val)
-                continue
-        elif val == (fact_conflict.get(owner) or {}).get("new"):
-            # 他在重申新说法（且不是同一轮）→ 算确认
+            continue
+        if old_bare and val_bare and val_bare in old_bare:
+            continue                      # 已经记在里面了，别当成改口
+        if old_bare and val_bare and _pend_same:
+            # 他明确重申了新说法 → 采纳，不再问
             fact_conflict.clear(owner)
-        elif old and val == old:
-            # 他说还是原来那个 → 清掉待确认，保留旧值
+            try:
+                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id):
+                    saved[key] = val_bare
+                    cur[key] = val_bare
+            except Exception:
+                pass
+            continue
+        if old_bare and val_bare and old_bare != val_bare:
+            # 先合并记下（信息不丢、也不问），这对候选交给后台判官
+            merged = fact_topic.merge(old_bare, val_bare)
+            try:
+                if _store().upsert_fact(owner, key, merged, source_turn=turn_id):
+                    saved[key] = merged
+                    cur[key] = merged
+            except Exception:
+                pass
+            fact_judge.add_candidate(owner, key, old_bare, val_bare, turn_id or "")
             fact_conflict.clear(owner)
+            conflicts[key] = (old_bare, val_bare)
+            continue
         try:
             if _store().upsert_fact(owner, key, val, source_turn=turn_id):
                 saved[key] = val
@@ -102,9 +147,21 @@ if __name__ == "__main__":
     con.commit()
     con.close()
     import fact_conflict
+    import fact_judge
 
     fact_conflict.clear("fa")
+    fact_judge.clear("fa")
 
-    print("① 存粉色:", apply("fa", {"喜欢的颜色": "粉色"}))
-    print("② 改口蓝色:", apply("fa", {"喜欢的颜色": "蓝色"}))
-    print("③ 再确认蓝色:", apply("fa", {"喜欢的颜色": "蓝色"}))
+    print("① 存粉色：      ", apply("fa", {"喜欢的颜色": "粉色"}))
+    print("② 改口蓝色：    ", apply("fa", {"喜欢的颜色": "蓝色"}), "← 先合并、不提问")
+    print("   待判候选：    ", fact_judge.candidates("fa"))
+    print(
+        "③ 判官判成改口：",
+        fact_judge.judge(
+            "fa", ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"蓝色"}]}'
+        ),
+    )
+    print("   现在的事实：  ", {x["key"]: x["value"] for x in __import__("session_store").store.list_facts("fa")})
+    print("   挂起待问：    ", fact_conflict.get("fa"))
+    fact_judge.clear("fa")
+    fact_conflict.clear("fa")

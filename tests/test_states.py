@@ -383,3 +383,273 @@ class DedupeKeepsStatementTest(unittest.TestCase):
         self.assertIn("老婆是你逗人家的", new, "解释被连带删掉了")
         self.assertGreater(len(new), 30)
 
+
+# ---------------------------------------------------------------- 11-17 称呼反复问
+class _FactMetaMixin(unittest.TestCase):
+    """清自己那条 owner 的事实和 meta（和别的测试共用同一个 sessions.db）。"""
+
+    OWNER = "topic-test"
+
+    def tearDown(self):
+        import sqlite3
+
+        import config
+
+        con = sqlite3.connect(str(config.SESSION_DB))
+        con.execute("DELETE FROM facts WHERE owner=?", (self.OWNER,))
+        con.execute(
+            "DELETE FROM meta WHERE key IN (?, ?, ?, ?)",
+            (
+                f"fact_conflict:{self.OWNER}",
+                f"ask_topic:{self.OWNER}",
+                f"fact_pending:{self.OWNER}",
+                f"fact_judge:last{self.OWNER}",
+            ),
+        )
+        con.commit()
+        con.close()
+
+
+class AddressTopicMergeTest(_FactMetaMixin):
+    """称呼被记成六条 → 一条；不许再建冲突去问她。"""
+
+    OWNER = "topic-merge"
+
+    def test_same_topic_merges_without_conflict(self):
+        from session_store import store
+        import facts_apply
+
+        store.upsert_fact(self.OWNER, "称呼", "伙伴")
+        res = facts_apply.apply(self.OWNER, {"称呼偏好": "想叫昔涟「妈妈」，撒娇时用"})
+        self.assertEqual(res["conflicts"], {}, "同一个话题不该再问一句")
+        facts = {x["key"]: x for x in store.list_facts(self.OWNER)}
+        self.assertNotIn("称呼偏好", facts, "又给同一件事造了一个新键")
+        self.assertIn("妈妈", facts["称呼"]["value"])
+        self.assertEqual(facts["称呼"]["status"], "settled", "登记过就该结账")
+
+    def test_note_suffix_is_not_a_change(self):
+        from session_store import store
+        import facts_apply
+
+        store.upsert_fact(
+            self.OWNER, "睡眠状况", "最近睡得挺好（2026-11-16 他说「有你就好了」）"
+        )
+        res = facts_apply.apply(self.OWNER, {"睡眠状况": "最近睡得挺好"})
+        self.assertEqual(res["conflicts"], {}, "尾注不同不算改口")
+
+    def test_merge_does_not_grow_on_duplicate(self):
+        import fact_topic
+
+        base = "他叫人家「昔涟」，撒娇时叫「妈妈」"
+        self.assertEqual(fact_topic.merge(base, "想喊你妈妈"), base, "重复的说法不该越滚越长")
+        self.assertIn("老婆", fact_topic.merge(base, "以后叫人家老婆"))
+
+
+class AddressAskOnceTest(_FactMetaMixin):
+    """同一个话题换一种问法，也算旧话重提。"""
+
+    OWNER = "topic-ask"
+
+    def test_reworded_address_question_dropped(self):
+        import ask_once
+
+        ask_once.note_asked(
+            self.OWNER, "你希望人家一直叫你「伙伴」，还是也想叫你的名字呀？"
+        )
+        new, dropped = ask_once.drop_repeated_questions(
+            "嗯，人家记着呢，就叫你伙伴。"
+            "不过你之前撒娇的时候，是想让人家叫你「妈妈」的呀？",
+            [],
+            owner=self.OWNER,
+        )
+        self.assertTrue(dropped, "同一话题换说法没被拦住")
+        self.assertNotIn("？", new)
+        self.assertIn("就叫你伙伴", new)
+
+    def test_other_question_kept(self):
+        import ask_once
+
+        ask_once.note_asked(self.OWNER, "你希望人家怎么称呼你呀？")
+        new, dropped = ask_once.drop_repeated_questions(
+            "晚饭吃了吗？", [], owner=self.OWNER
+        )
+        self.assertFalse(dropped)
+        self.assertIn("晚饭吃了吗", new)
+
+    def test_other_owner_not_affected(self):
+        import ask_once
+
+        ask_once.note_asked(self.OWNER, "你希望人家怎么称呼你呀？")
+        new, dropped = ask_once.drop_repeated_questions(
+            "那你以后想让人家叫你什么呀？", [], owner="topic-other"
+        )
+        self.assertFalse(dropped)
+
+    def test_mother_question_is_not_address_topic(self):
+        import ask_once
+
+        self.assertNotIn("称呼", ask_once.topics_in("你妈妈还好吗？"))
+        self.assertIn("称呼", ask_once.topics_in("你想让人家叫你妈妈吗？"))
+
+
+class ChocoTopicTest(_FactMetaMixin):
+    """口味这种"不冲突、可以并存"的：静默合并，但不结账（她还能够自然地提起）。"""
+
+    OWNER = "topic-choco"
+
+    def test_topic_detection(self):
+        import fact_topic
+
+        self.assertEqual(fact_topic.topic_of("饮食偏好", "不太喜欢吃巧克力"), "巧克力")
+        self.assertIsNone(
+            fact_topic.topic_of("收到礼物", "男朋友偷偷买的巧克力"), "礼物不是口味"
+        )
+
+    def test_merges_without_conflict_and_stays_open(self):
+        from session_store import store
+        import facts_apply
+
+        store.upsert_fact(self.OWNER, "巧克力态度", "不太喜欢吃巧克力，但会留着")
+        res = facts_apply.apply(self.OWNER, {"饮食偏好": "不太喜欢吃巧克力"})
+        self.assertEqual(res["conflicts"], {}, "并存的偏好不该问二选一")
+        facts = {x["key"]: x for x in store.list_facts(self.OWNER)}
+        self.assertNotIn("饮食偏好", facts, "又造了一个新键")
+        self.assertEqual(facts["巧克力态度"]["value"], "不太喜欢吃巧克力，但会留着")
+        self.assertEqual(facts["巧克力态度"]["status"], "open", "口味该留着她能提")
+
+    def test_new_info_appended(self):
+        from session_store import store
+        import facts_apply
+
+        store.upsert_fact(self.OWNER, "巧克力态度", "不太喜欢吃巧克力，但会留着")
+        facts_apply.apply(self.OWNER, {"巧克力": "喜欢白巧克力"})
+        val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["巧克力态度"]
+        self.assertIn("白巧克力", val)
+
+    def test_repeat_does_not_grow(self):
+        from session_store import store
+        import facts_apply
+
+        store.upsert_fact(self.OWNER, "巧克力态度", "不太喜欢吃巧克力，但会留着")
+        for _ in range(3):
+            facts_apply.apply(self.OWNER, {"饮食偏好": "不太喜欢吃巧克力"})
+        val = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["巧克力态度"]
+        self.assertEqual(val, "不太喜欢吃巧克力，但会留着")
+
+
+class NoAskThenJudgeTest(_FactMetaMixin):
+    """同一个键两种说法：先合并、不问；后台判官判完再决定要不要问。"""
+
+    OWNER = "judge-test"
+
+    def _seed(self, value="粉色"):
+        from session_store import store
+
+        store.upsert_fact(self.OWNER, "喜欢的颜色", value)
+        import facts_apply
+
+        return facts_apply.apply(self.OWNER, {"喜欢的颜色": "蓝色"})
+
+    def _value(self):
+        from session_store import store
+
+        return {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["喜欢的颜色"]
+
+    def test_no_question_by_default(self):
+        import fact_conflict
+        import fact_judge
+
+        res = self._seed()
+        self.assertTrue(res["conflicts"], "两种说法该记成候选")
+        self.assertIsNone(fact_conflict.get(self.OWNER), "默认不该挂起提问")
+        self.assertIn("粉色", self._value())
+        self.assertIn("蓝色", self._value())
+        self.assertEqual(len(fact_judge.candidates(self.OWNER)), 1)
+
+    def test_judge_both_merges_without_asking(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed()
+        stats = fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"both","value":"粉色和蓝色都喜欢"}]}',
+        )
+        self.assertEqual(stats, {"both": 1})
+        self.assertEqual(self._value(), "粉色和蓝色都喜欢")
+        self.assertIsNone(fact_conflict.get(self.OWNER), "并存不该问")
+        self.assertEqual(fact_judge.candidates(self.OWNER), [])
+
+    def test_judge_change_asks_once(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed()
+        stats = fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"蓝色"}]}',
+        )
+        self.assertEqual(stats, {"change": 1})
+        self.assertEqual(self._value(), "粉色", "改口待确认时先保留旧值")
+        self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))
+
+    def test_judge_same_keeps_longer(self):
+        import fact_judge
+
+        from session_store import store
+
+        store.upsert_fact(self.OWNER, "饮食偏好", "不太喜欢吃巧克力")
+        import facts_apply
+
+        facts_apply.apply(self.OWNER, {"饮食偏好": "不吃巧克力"})
+        fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"same","value":"不太喜欢吃巧克力"}]}',
+        )
+        got = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["饮食偏好"]
+        self.assertEqual(got, "不太喜欢吃巧克力")
+
+    def test_untrusted_value_falls_back_to_merge(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed()
+        fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"both","value":"他喜欢彩虹色"}]}',
+        )
+        self.assertIn("粉色", self._value())
+        self.assertIn("蓝色", self._value())
+        self.assertNotIn("彩虹", self._value(), "判官编的新信息不许进库")
+        self.assertIsNone(fact_conflict.get(self.OWNER))
+
+    def test_bad_json_keeps_candidates_for_retry(self):
+        import fact_judge
+
+        self._seed()
+        fact_judge.judge(self.OWNER, ask=lambda p: "我看不出来")
+        self.assertEqual(len(fact_judge.candidates(self.OWNER)), 1, "判不出来该留着下次再判")
+
+
+class ConflictTopicGateTest(_FactMetaMixin):
+    """称呼类冲突不追问；别的（喜欢的颜色）还是一次也不许多问。"""
+
+    OWNER = "conflict-topic"
+
+    def test_address_conflict_never_asks(self):
+        import fact_conflict
+        from session_store import store
+
+        fact_conflict.set_pending(
+            self.OWNER, "称呼偏好", "想叫昔涟「妈妈」，撒娇时用", "叫伙伴更亲"
+        )
+        self.assertEqual(fact_conflict.take_hint(self.OWNER), "", "称呼不该再追问")
+        self.assertIsNone(fact_conflict.get(self.OWNER), "待确认该结掉")
+        facts = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}
+        self.assertIn("称呼", facts, "该按正名记下")
+
+    def test_color_conflict_still_asks(self):
+        import fact_conflict
+
+        fact_conflict.set_pending(self.OWNER, "喜欢的颜色", "粉色", "蓝色")
+        self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))

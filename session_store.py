@@ -685,6 +685,23 @@ class SessionStore:
             is not None
         )
 
+    def set_fact_status(self, owner: str, key: str, status: str = "settled") -> bool:
+        """改一条事实的状态（open / settled）。
+
+        「settled」= 这件事她已经问过、他也答了：不再往提示词里当新事情塞。
+        upsert_fact 不动 status，所以合并/补记不会把结过的账又打开。
+        """
+        key = str(key or "").strip()[:40]
+        if not key:
+            return False
+        return (
+            self._write(
+                "UPDATE facts SET status = ?, last_mentioned = ? WHERE key = ?",
+                (str(status or "open"), _now(), self._fact_key(owner, key)),
+            )
+            is not None
+        )
+
     def list_facts(self, owner: str, limit: int = 40) -> list[dict]:
         """取出这个伙伴的所有事实（按最近更新在前）。"""
         rows = self._rows(

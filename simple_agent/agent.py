@@ -563,10 +563,11 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
             res = {"saved": {}, "conflicts": {}}
         saved = res.get("saved") or {}
         for _k, (_old, _new) in (res.get("conflicts") or {}).items():
+            # 两种说法并存/改口：先合并记下，后台判官再看要不要问（不挡这一轮回复）
             record(
                 {
-                    "step": "fact_conflict",
-                    "event": "fact_conflict",
+                    "step": "fact_candidate",
+                    "event": "fact_candidate",
                     "key": _k,
                     "old": _old,
                     "new": _new,
@@ -575,6 +576,13 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
         if saved:
             get_logger().info("记下了关于伙伴的事实: %s", saved)
             record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
+        if res.get("conflicts"):
+            try:
+                import fact_judge as _fj
+
+                _fj.run_in_background(owner or "local")
+            except Exception:
+                pass
     except Exception as exc:
         get_logger().warning("写入事实失败（忽略）：%s", exc)
 
@@ -2865,7 +2873,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 except Exception:
                     _settled_topics = []
                 _new, _dropped = _aq.drop_repeated_questions(
-                    final_answer, history, settled=_settled_topics
+                    final_answer, history, settled=_settled_topics, owner=owner or "local"
                 )
                 if _dropped and _new.strip():
                     # 别把整条消息削秃：她要是一整句都带着问句（"…——哪个记混了？"），
@@ -2884,6 +2892,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                                 "kept": _keep_len,
                             }
                         )
+        except Exception:
+            pass
+
+        # 记一笔"这一轮问了哪些话题"：同一个话题 3 天内不再问（称呼就是这么被反复问的）
+        try:
+            if final_answer:
+                import ask_once as _aq2
+
+                _aq2.note_asked(
+                    owner or "local", " ".join(_aq2.questions(final_answer))
+                )
         except Exception:
             pass
 

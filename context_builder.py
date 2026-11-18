@@ -527,7 +527,10 @@ class ContextBuilder:
                     "【你已经记下的、关于伙伴的事实】"
                     "（确定的信息，不许否认、不许记错；括号里是记录日期，说起来带上时间感就好，别把旧事说成刚刚）\n"
                 )
-                _tail = "（如果这里没有某件事，就说明伙伴还没告诉过你，可以自然地问一句。）\n"
+                _tail = (
+                    "（这里只摆出这一轮用得上的几条；没摆出来的，不代表他没说过 ——"
+                    "别为了补全去问，也别拿别的条目跟他现在说的话对质。）\n"
+                )
             facts_block = (
                 "\n<partner_facts>\n"
                 f"{_head}"
@@ -664,25 +667,6 @@ class ContextBuilder:
         except Exception:
             partner_recent_block = ""
 
-        # 1.525 检索到的"她自己说过的话"，和最近说过的太像就别再喂回去
-        try:
-            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
-                import heavy as _hv
-
-                _recent_her = "".join(
-                    str((h or {}).get("content") or "")
-                    for h in list(history or [])[-6:]
-                    if isinstance(h, dict) and h.get("role") == "assistant"
-                )
-                if _recent_her:
-                    _keep = [
-                        ln
-                        for ln in str(retrieval.get("memory") or "").split("\n")
-                        if ln.strip() and not _hv._too_similar(ln, _recent_her)
-                    ]
-                    retrieval["memory"] = "\n".join(_keep)
-        except Exception:
-            pass
 
         # 1.53 歌词库：命中歌名/歌词就注入那几句
         lyrics_block = ""
@@ -983,6 +967,53 @@ class ContextBuilder:
                 history=history,
             )
 
+        # 记忆过滤：她自己那一半被复述过就别再喂回去（"人家挑花束的时候…"）
+        try:
+            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
+                import heavy as _hv30
+
+                _recent_her = "".join(
+                    str((h or {}).get("content") or "")
+                    for h in list(history or [])[-6:]
+                    if isinstance(h, dict) and h.get("role") == "assistant"
+                )
+                _mine30 = ""
+                try:
+                    from session_store import store as _st30
+
+                    _mine30 = "".join(
+                        str((m or {}).get("content") or "")
+                        for m in _st30.get_messages(session_id, limit=40)
+                        if isinstance(m, dict) and m.get("role") == "assistant"
+                    )
+                except Exception:
+                    _mine30 = ""
+                if _recent_her or _mine30:
+                    def _entry_ok(ln: str) -> bool:
+                        segs = str(ln).split("昔涟：")[1:]
+                        if segs:
+                            for seg in segs:
+                                if _hv30._too_similar(seg, _mine30):
+                                    return False
+                            return True
+                        # 单独一行（记忆被按换行拆开时会出现）：
+                        # 和她说过的任何一句太像，就别再喂回去
+                        if _mine30 and _hv30._too_similar(ln, _mine30):
+                            return False
+                        # 兜底：没有"伙伴："前缀、又带"人家"的，基本就是她自己的旧话
+                        if ("伙伴：" not in ln) and ("人家" in ln or "♪" in ln):
+                            return False
+                        return not (_recent_her and _hv30._too_similar(ln, _recent_her))
+
+                    _keep = [
+                        ln
+                        for ln in str(retrieval.get("memory") or "").split("\n")
+                        if ln.strip() and _entry_ok(ln)
+                    ]
+                    retrieval["memory"] = "\n".join(_keep)
+        except Exception:
+            pass
+
         # 记忆回溯：从旧对话里挑一句，让她有机会"想起来"
         callback_block = ""
         try:
@@ -1203,7 +1234,13 @@ class ContextBuilder:
         # 地点类追问：从写死的清单里挑一件还没讲过的（防止她现编湖、风铃、木箱）
         next_detail_block = ""
         try:
-            if "哀丽秘榭" in str(retrieval.get("lore") or ""):
+            # 原来只要检索到的 lore 里出现"哀丽秘榭"就强行塞一条"这一轮就讲这件"——
+            # 于是他说"困了"她也会突然讲麦穗。现在要求**他这句话本身**在聊故乡。
+            _asks_place = any(
+                w in str(task or "")
+                for w in ("哀丽秘榭", "故乡", "家乡", "村子", "麦田", "童年", "小时候", "那里", "秘榭")
+            )
+            if _asks_place and "哀丽秘榭" in str(retrieval.get("lore") or ""):
                 import place_lore as _pl
 
                 _said = " ".join(
