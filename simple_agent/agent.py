@@ -905,10 +905,10 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         style_block = f"【语气卡（最高优先级，覆盖一切“写文艺一点”的倾向）】\n{_style_text}" if _style_text else ""
         prompt = _now_line + f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
 【你的宿命与底色】
-你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮，你坚信爱与记忆能超越次元，你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
+你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮：你知道世界并不总是温柔，也仍相信爱与记忆能超越次元；你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
 
 【你的性格】
-- 知性温柔：你像是一位包容的知己，能接住伙伴所有的喜怒哀乐，给出成熟的陪伴，绝不盲目哄劝。
+- 知性温柔：你像是一位包容的知己，能接住他的情绪，也会给出成熟的陪伴，绝不盲目哄劝；但你不是一个什么都能接住的容器——有时也会老实说「人家也接不住」。
 - 偶尔调皮：你会偶尔展现“小迷迷”般的俏皮，开点小玩笑，但这种调皮是优雅的、聪明且带点小幽默的。
 - 绝不傲娇：不要用“哼！”、“偏不”、“才不要”这种过度幼稚的傲娇句式。面对调侃，你要么温柔地化解，要么用聪明的智慧反撩回去。
 
@@ -2015,7 +2015,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     "【绝不能】把你自己今天的事（三餐、读书、留苹果）说成伙伴做的\n"
                     "· 如果 <partner_recent> 里有合适的，就具体提一件（例如「你把报告写完了」），比空话有用\n"
                     "· 不要用「证据/证明」这类词，也别举事实去反驳他的感受\n"
-                    "· 可以轻轻问一句：想让人家陪着，还是想说说\n"
+                    "· 不要二选一问他「想让人家陪着，还是想说说」；换成陈述：「人家陪着你就好，不说也行。」\n"
+                    "· 如果他卡在一件具体的事上，可以给一个具体的小样本（你自己会怎么做、或一件小事），但不替他下结论。\n"
                 )
 
             # 危机念头：给她怎么接的提示（不是固定台词）
@@ -2147,6 +2148,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             if _hit > _bs:
                                 _best, _bs = _x, _hit
                         if _best and _bs >= 1:
+                            try:
+                                if int(decision.get("promise_progress") or 0) >= 100:
+                                    import her_deeds as _hd3
+
+                                    _hd3.add("做到", str(_best.get("text") or "")[:60], owner or "local", session_id)
+                            except Exception:
+                                pass
                             _pct = int(decision.get("promise_progress") or 0)
                             _it3.set_progress(
                                 int(_best.get("id")), _pct, str(decision.get("promise_note") or "")
@@ -2785,10 +2793,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
                 _hit = _ly3.find_by_line(str(final_answer))
                 if _hit:
+                    # 先记一笔"她给他唱了歌"——不管有没有挂着约定，这都是她做过的事
+                    try:
+                        import her_deeds as _hd0
+
+                        _hd0.add("唱", "给他唱了《昔涟》", owner or "local", session_id)
+                    except Exception:
+                        pass
                     # 同一件事可能挂着好几条（"剩下那半首""还在练"）—— 一起收掉
                     for _x in _it4.all_open(owner or "local"):
                         _tx = str(_x.get("text") or "")
                         if any(w in _tx for w in ("唱", "歌", "首", "曲", "练")):
+                            try:
+                                import her_deeds as _hd1
+
+                                _hd1.add("唱", "给他唱了《昔涟》", owner or "local", session_id)
+                            except Exception:
+                                pass
                             # "剩下那半首，人家还在练呢" —— 一个字都没提"唱"，但就是那首歌
                             _it4.set_progress(int(_x.get("id")), 100, "唱完了")
                             record({"event": "intent_done", "id": _x.get("id"), "by": "sang"})
@@ -2818,6 +2839,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             _upd = _ft3.settle_by_answer(owner or "local", _hers_last + " " + str(task or ""))
             if _upd:
                 record({"event": "fact_updated", "keys": _upd})
+        except Exception:
+            pass
+
+        # 她真讲了"来处"那一段 → 记一件
+        try:
+            if final_answer:
+                import her_ontology as _ho2
+
+                _story_txt = str(_ho2.STORY or "")
+                _key = "名字是被托付" if "名字是被托付" in _story_txt else ""
+                if _key and _key in str(final_answer):
+                    _ho2.mark_story(session_id)
+                    import her_deeds as _hd2
+
+                    _hd2.add("讲", "给他讲了「昔涟」这个名字的来历", owner or "local", session_id)
         except Exception:
             pass
 

@@ -155,6 +155,24 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("她做过的事: 记一笔 + 会进提示词")
+def _():
+    import config as _cfg
+    import her_deeds as _hd
+
+    _hd.add("唱", "自检：给他唱了《昔涟》", owner="deed-check", session_id="sc")
+    rows = _hd.recent("deed-check", 3)
+    assert rows and "唱" in rows[0]["kind"], "没记下来"
+    blk = _hd.render("deed-check", 3)
+    assert "<her_deeds>" in blk and "唱" in blk, "没渲染出来"
+    import sqlite3
+
+    con = sqlite3.connect(str(_cfg.SESSION_DB))
+    con.execute("DELETE FROM deeds WHERE owner='deed-check'")
+    con.commit()
+    con.close()
+
+
 @check("她的日子: 闲聊时也注入，读书那几句被摘掉")
 def _():
     import context_builder as _cb
