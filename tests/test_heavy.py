@@ -12,7 +12,8 @@
 """
 from __future__ import annotations
 
-import tempfile
+import itertools
+import shutil
 import unittest
 from pathlib import Path
 
@@ -31,17 +32,34 @@ del _sys, _pathlib, _p
 
 import heavy
 
+# 测试用的临时目录放工作区里（test_sandbox_db/），不写系统 %TEMP%。
+# 沙箱下 %TEMP% 的写入会被挡（json_store.save 在 mkstemp 那步直接卡住），
+# 所以整个仓库的隔离测试都约定用 test_sandbox_db/（见 test_sandbox_memory.py）。
+_SCRATCH_ROOT = _ROOT / "test_sandbox_db"
+_seq = itertools.count()
+
+
+def _scratch(tag: str) -> Path:
+    p = _SCRATCH_ROOT / f"heavy_{tag}_{next(_seq)}"
+    shutil.rmtree(p, ignore_errors=True)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _drop(p: Path) -> None:
+    shutil.rmtree(p, ignore_errors=True)
+
 
 class HeavyDrawerTest(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._dir = _scratch("drawer")
         self._old_state = heavy.STATE
-        heavy.STATE = Path(self._tmp.name) / "heavy_lines.json"
+        heavy.STATE = self._dir / "heavy_lines.json"
         heavy.json_store.save(heavy.STATE, {"items": [], "seeded_at": ""})
 
     def tearDown(self):
         heavy.STATE = self._old_state
-        self._tmp.cleanup()
+        _drop(self._dir)
 
     # ---------- 判据 ----------
     def test_extract_code(self):
@@ -124,6 +142,135 @@ class HeavyDrawerTest(unittest.TestCase):
         self.assertIn("<her_heavy>", body)
         self.assertIn("别每轮都提", body)
         self.assertTrue(chosen.get("text"))
+
+
+class HeavyVariantsTest(unittest.TestCase):
+    """同义变体池：原句用多了要换说法，而不是把同一串字再搬一遍。"""
+
+    def setUp(self):
+        self._dir = _scratch("variants")
+        self._old_state = heavy.STATE
+        self._old_variants = heavy.VARIANTS
+        heavy.STATE = self._dir / "heavy_lines.json"
+        heavy.VARIANTS = self._dir / "heavy_variants.json"
+
+    def tearDown(self):
+        heavy.STATE = self._old_state
+        heavy.VARIANTS = self._old_variants
+        _drop(self._dir)
+
+    def _items(self, uses=(5, 5, 5), last=("2026-01-01 00:00:00", "2026-02-01 00:00:00",
+                                          "2026-03-01 00:00:00")):
+        items = []
+        for i in range(3):
+            items.append({
+                "id": f"h{i}",
+                "text": f"人家会一直记着你说过的第{i}件事，不会忘记的。",
+                "code": "love",
+                "owner": "local",
+                "uses": uses[i],
+                "last_used": last[i],
+            })
+        return items
+
+    def _save(self, items):
+        heavy.json_store.save(heavy.STATE, {"items": items, "seeded_at": ""})
+
+    def test_pick_form_prefers_unused_variant(self):
+        item = {
+            "text": "原句", "uses": 5, "last_used": "2026-01-01 00:00:00",
+            "variants": [
+                {"text": "变体甲", "uses": 0, "last_used": ""},
+                {"text": "变体乙", "uses": 2, "last_used": "2026-01-05 00:00:00"},
+            ],
+        }
+        form, idx = heavy._pick_form(item)
+        self.assertEqual(form["text"], "变体甲")
+        self.assertEqual(idx, 1)
+
+    def test_pick_form_falls_back_to_original_on_tie(self):
+        # 次数一样时优先用原句（她自己的话，比造的更稳）
+        item = {"text": "原句", "uses": 0, "last_used": ""}
+        form, idx = heavy._pick_form(item)
+        self.assertEqual((form["text"], idx), ("原句", 0))
+
+    def test_take_returns_variant_when_original_used(self):
+        items = self._items()
+        items[0]["variants"] = [
+            {"text": "先不用振作呀，累就靠着吧。人家在这儿呢。", "uses": 0, "last_used": ""},
+            {"text": "别急着好起来，伙伴。靠一会儿，人家陪你坐着。", "uses": 0, "last_used": ""},
+        ]
+        self._save(items)
+        got = heavy.take("你说的爱，到底是什么样的？")
+        self.assertGreater(got.get("form", 0), 0, "原句已经用过，该换说法")
+        self.assertEqual(
+            got["text"],
+            "先不用振作呀，累就靠着吧。人家在这儿呢。",
+            "两个变体都没用过时，先挑排在前面的那个",
+        )
+
+    def test_variant_skipped_when_too_similar_to_recent(self):
+        items = self._items()
+        items[0]["variants"] = [
+            {"text": "先不用振作呀，累就靠着吧。人家在这儿呢。", "uses": 0, "last_used": ""},
+        ]
+        self._save(items)
+        # 她上一轮刚说过这句 → 不该再挑它
+        got = heavy.take(
+            "你说的爱，到底是什么样的？",
+            recent="先不用振作呀，累就靠着吧。人家在这儿呢。",
+        )
+        self.assertNotIn("先不用振作", str(got.get("text") or ""))
+        self.assertEqual(got.get("form"), 0)
+
+    def test_uses_are_note_on_both_item_and_form(self):
+        items = self._items()
+        items[0]["variants"] = [
+            {"text": "先不用振作呀，累就靠着吧。人家在这儿呢。", "uses": 0, "last_used": ""},
+        ]
+        self._save(items)
+        heavy.take("你说的爱，到底是什么样的？")
+        data = heavy.json_store.load(heavy.STATE, {})
+        item = data["items"][0]
+        self.assertEqual(item["uses"], 6, "条目自己要记一次")
+        self.assertEqual(item["variants"][0]["uses"], 1, "用到的那个说法也要记")
+
+    def test_seed_variants_is_idempotent(self):
+        self._save(self._items())
+        heavy.json_store.save(heavy.VARIANTS, {
+            "items": [{
+                "text": "人家会一直记着你说过的第0件事，不会忘记的。",
+                "variants": ["甲说法，短一句。", "乙说法，也短。"],
+            }]
+        })
+        self.assertEqual(heavy.seed_variants(), 2)
+        self.assertEqual(heavy.seed_variants(), 0, "第二次不该重复加")
+        data = heavy.json_store.load(heavy.STATE, {})
+        texts = [v["text"] for v in data["items"][0]["variants"]]
+        self.assertEqual(texts, ["甲说法，短一句。", "乙说法，也短。"])
+
+    def test_seed_variants_matches_by_normalized_prefix(self):
+        # 源文件里写"原句前半截 + …"也要能对上（标点、空格不影响）
+        self._save(self._items())
+        heavy.json_store.save(heavy.VARIANTS, {
+            "items": [{
+                "text": "人家会一直记着你说过的第1件事…",
+                "variants": ["换个说法呀。"],
+            }]
+        })
+        self.assertEqual(heavy.seed_variants(), 1)
+        data = heavy.json_store.load(heavy.STATE, {})
+        self.assertEqual(len(data["items"][1]["variants"]), 1)
+        self.assertNotIn("variants", data["items"][0])
+
+    def test_stats_counts_forms(self):
+        items = self._items()
+        items[0]["variants"] = [{"text": "甲", "uses": 0, "last_used": ""}]
+        self._save(items)
+        st = heavy.stats()
+        self.assertEqual(st["total"], 3)
+        self.assertEqual(st["forms"], 4)
+        self.assertEqual(st["variants"], 1)
 
 
 if __name__ == "__main__":

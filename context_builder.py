@@ -678,6 +678,9 @@ class ContextBuilder:
         except Exception:
             deeds_block = ""
 
+        except Exception:
+            pass
+
         # 1.53 歌词库：命中歌名/歌词就注入那几句
         lyrics_block = ""
         try:
@@ -1021,6 +1024,20 @@ class ContextBuilder:
                         if ln.strip() and _entry_ok(ln)
                     ]
                     retrieval["memory"] = "\n".join(_keep)
+        except Exception:
+            pass
+
+        # 长期记忆只留"他说的那半"——记忆条目是"伙伴：… | 昔涟：…"两半，
+        # 她老把自己那半原样搬回来（"人家挑花束的时候…麦穗"就是这么被复述的）。
+        try:
+            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
+                _kept = []
+                for _ln in str(retrieval.get("memory") or "").split("\n"):
+                    for _part in str(_ln).split(" | "):
+                        _his = _part.split("昔涟：")[0].strip()
+                        if _his:
+                            _kept.append(_his)
+                retrieval["memory"] = "\n".join(_kept)
         except Exception:
             pass
 

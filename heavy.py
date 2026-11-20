@@ -24,11 +24,18 @@
     3. 用过的进冷却、按"用得最少 + 最久没用"轮换 ——
        一句深情被说成口头禅，比没说更糟
 
+同义变体（2026-11-20 加）
+    光轮换"条目"不够：被原样搬 17 次的那句，抽屉其实只挑了 5 次，
+    另外十几次是模型自己把它当口头禅带出来的。所以每个条目可以挂 2~3 个
+    **同义说法**（heavy_variants.json），挑中条目之后再挑说法，按说法自己的
+    使用次数轮换。意思不动，字不重样。
+
 对外
     note(text, session_id, owner)   一条 assistant 消息进来，判别要不要收
     seed()                          把历史消息全量回填（幂等）
-    take(task, owner)              这一轮该让她想起哪一句（含冷却与轮换）
-    stats() / python heavy.py --stats
+    seed_variants()                 把 heavy_variants.json 的同义说法并进来（幂等）
+    take(task, owner)              这一轮该让她想起哪一句（含冷却、条目轮换、说法轮换）
+    stats() / python heavy.py --stats / --seed / --variants
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ import json_store
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "heavy_lines.json"
+VARIANTS = BASE / "heavy_variants.json"   # 同义变体源（人可改）；seed_variants() 并进 STATE
 
 # 她句尾的暗号里，哪几个代表"这句话有分量"
 CODES = ("love", "comfort", "smitten", "like")
@@ -321,6 +329,102 @@ def _too_similar(a: str, b: str, n: int = 6) -> bool:
     return _lcsub(a, b) >= n
 
 
+def _forms(item: dict) -> list[dict]:
+    """一句话的所有说法：第 0 个是原句（就借条目本人记账），后面是变体。
+
+    为什么要有变体
+        同一句深情被原样搬 17 次，问题不在"选哪一句"，在"这一整串字是固定的"。
+        只换条目不改措辞，模型照样把那串字当口头禅背下来。所以每个条目可以有
+        2~3 个同义说法，轮换落到不同措辞上 —— 意思还在，字不重样。
+    """
+    forms = [item]
+    for v in item.get("variants") or []:
+        if isinstance(v, dict) and str(v.get("text") or "").strip():
+            forms.append(v)
+    return forms
+
+
+def _pick_form(item: dict, recent: str = "") -> tuple[dict, int]:
+    """在这个条目的几个说法里挑一个：最近少用的优先，和刚说过的话太像的让位。
+
+    返回 (说法, 下标)。下标 0 = 原句，>0 = variants[下标-1]。
+    """
+    forms = _forms(item)
+    usable = [
+        (idx, f)
+        for idx, f in enumerate(forms)
+        if not (recent and _too_similar(str(f.get("text") or ""), recent))
+    ]
+    if not usable:
+        usable = list(enumerate(forms))
+    # 用得少优先；次数一样就挑最久没用的（空 = 从没用过，排最前）
+    usable.sort(key=lambda pair: (int(pair[1].get("uses") or 0), str(pair[1].get("last_used") or "")))
+    idx, form = usable[0]
+    return form, idx
+
+
+def seed_variants(path=None) -> int:
+    """把 heavy_variants.json 里的同义说法并进抽屉（幂等：已有的不会重复加）。
+
+    只加不改：原句、uses、last_used 一律不动，所以踩了也不会把记账搞乱。
+    """
+    try:
+        src = json_store.load(path or VARIANTS, {"items": []}) or {}
+        table: dict[str, list[str]] = {}
+        for row in src.get("items") or []:
+            if not isinstance(row, dict):
+                continue
+            key = _norm(row.get("text"))[:24]
+            got = [str(x).strip() for x in (row.get("variants") or []) if str(x).strip()]
+            if key and got:
+                table[key] = got
+        if not table:
+            return 0
+
+        def _lookup(text: str):
+            """按去掉标点的前缀找变体。
+
+            源文件里的原句常常只写了前半截（后面跟「…」），归一化后比 24 字短，
+            所以不能只做等长比较 —— 一方是另一方的前缀也算对上（短的那边至少 12 字，
+            太短的前缀容易误配到别的句子上）。
+            """
+            k = _norm(text)[:24]
+            if not k:
+                return None
+            if k in table:
+                return table[k]
+            for key, got in table.items():
+                if len(key) >= 12 and (k.startswith(key) or key.startswith(k)):
+                    return got
+            return None
+
+        added = 0
+
+        def _apply(d: dict) -> dict:
+            nonlocal added
+            items = list(d.get("items") or [])
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                got = _lookup(str(item.get("text") or ""))
+                if not got:
+                    continue
+                variants = [v for v in (item.get("variants") or []) if isinstance(v, dict)]
+                have = {str(v.get("text") or "") for v in variants}
+                for text in got:
+                    if text in have:
+                        continue
+                    variants.append({"text": text, "uses": 0, "last_used": ""})
+                    added += 1
+                item["variants"] = variants
+            return {**d, "items": items}
+
+        json_store.update(STATE, _apply, _default())
+        return added
+    except Exception:
+        return 0
+
+
 def take(
     task: str,
     owner: str = "local",
@@ -340,7 +444,9 @@ def take(
         fresh = []
         for item in items:
             # 和最近说过的太像 → 跳过（防止反复用同一个结尾）
-            if recent and _too_similar(str(item.get("text") or ""), recent):
+            # 但有变体时，只要还有**一种说法**不像就还算可用 —— 变体本来就是用来换皮的
+            texts = [str(f.get("text") or "") for f in _forms(item)]
+            if recent and texts and all(_too_similar(t, recent) for t in texts):
                 continue
             stamp = str(item.get("last_used") or "")
             if not stamp:
@@ -353,12 +459,14 @@ def take(
                 fresh.append(item)
 
         # 轮换：最近挑过的几条先排除；排完太少就放弃排除（别硬空手）
-        recent = sorted(
+        # 注意：这里的变量不能叫 recent —— 那是参数（她最近说过的话），
+        # 一旦被覆盖，_pick_form 就会拿一串 repr 去比相似度，变体过滤直接失效。
+        recent_used = sorted(
             (i for i in fresh if i.get("last_used")),
             key=lambda i: str(i.get("last_used")),
             reverse=True,
         )[:RECENT_EXCLUDE]
-        recent_ids = {str(i.get("id")) for i in recent}
+        recent_ids = {str(i.get("id")) for i in recent_used}
         pool = [i for i in fresh if str(i.get("id")) not in recent_ids]
         if len(pool) < 3:
             pool = fresh
@@ -369,22 +477,35 @@ def take(
         chosen = pool[0]
         chosen_id = str(chosen.get("id"))
 
-        # 记账：用过一次，进冷却
+        # 选到条目之后再选说法：原句用得多了，就换一个同义说法上
+        form, form_idx = _pick_form(chosen, recent)
+        text = str(form.get("text") or "")
+
+        # 记账：条目和这次用到的那种说法都要记 —— 条目负责"轮换到下一句"，
+        # 说法负责"这一句别再原样出现"
         def _mark(d: dict) -> dict:
             items2 = list(d.get("items") or [])
             for item in items2:
-                if str(item.get("id")) == chosen_id:
-                    item["uses"] = int(item.get("uses") or 0) + 1
-                    item["last_used"] = _now_str()
-                    break
+                if str(item.get("id")) != chosen_id:
+                    continue
+                item["uses"] = int(item.get("uses") or 0) + 1
+                item["last_used"] = _now_str()
+                if form_idx > 0:
+                    variants = item.get("variants") or []
+                    if 0 <= form_idx - 1 < len(variants):
+                        v = variants[form_idx - 1]
+                        v["uses"] = int(v.get("uses") or 0) + 1
+                        v["last_used"] = _now_str()
+                break
             return {**d, "items": items2}
 
         json_store.update(STATE, _mark, _default())
         return {
-            "text": str(chosen.get("text") or ""),
+            "text": text,
             "code": str(chosen.get("code") or ""),
             "day": str(chosen.get("day") or ""),
             "id": chosen_id,
+            "form": form_idx,
         }
     except Exception:
         return {}
@@ -403,11 +524,12 @@ def block(
         return "", {}
     body = (
         "\n<her_heavy>\n"
-        "【你自己说过的一句话】（这是**你自己**说过的，不是伙伴说的，也不是书里的话。"
-        f"是{chosen.get('day') or '以前'}那天你说的）\n"
+        "【你自己说过的一个意思】（这是**你自己**的，不是伙伴说的，也不是书里的话。"
+        f"是{chosen.get('day') or '以前'}那天你心里的话）\n"
         f"「{text}」\n"
         "（合适的时候可以提起它，但**别每轮都提**。要说，就用你**现在**的说话方式说——"
-        "照原话那个腔调搬一遍，会显得又浓又假；一句话说成口头禅，就不值钱了。）\n"
+        "照原话那个腔调搬一遍，会显得又浓又假；一句话说成口头禅，就不值钱了。"
+        "同一个意思你也有过别的讲法，所以别把这串字当固定台词。）\n"
         "</her_heavy>\n"
     )
     return body, chosen
@@ -422,15 +544,26 @@ def stats() -> dict:
             code = str(item.get("code") or "?")
             by_code[code] = by_code.get(code, 0) + 1
         used = sum(1 for i in items if i.get("last_used"))
+        forms = sum(len(_forms(i)) for i in items)
         return {
             "total": len(items),
             "used": used,
             "never_used": len(items) - used,
+            "forms": forms,
+            "variants": forms - len(items),
             "by_code": by_code,
             "seeded_at": data.get("seeded_at") or "",
         }
     except Exception:
-        return {"total": 0, "used": 0, "never_used": 0, "by_code": {}, "seeded_at": ""}
+        return {
+            "total": 0,
+            "used": 0,
+            "never_used": 0,
+            "forms": 0,
+            "variants": 0,
+            "by_code": {},
+            "seeded_at": "",
+        }
 
 
 if __name__ == "__main__":
@@ -440,7 +573,10 @@ if __name__ == "__main__":
     if "--seed" in sys.argv:
         n = seed()
         print(f"回填完成：新增 {n} 条")
-    if "--stats" in sys.argv or "--seed" in sys.argv:
+    if "--variants" in sys.argv:
+        n = seed_variants()
+        print(f"变体并库完成：新增 {n} 个说法")
+    if "--stats" in sys.argv or "--seed" in sys.argv or "--variants" in sys.argv:
         print(stats())
     if len(sys.argv) == 1 or "--demo" in sys.argv:
         print("stats:", stats())

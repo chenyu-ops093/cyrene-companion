@@ -155,6 +155,28 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("长期记忆只留他那一半（她会照搬自己旧话）")
+def _():
+    import context_builder as _cb
+
+    _b = _cb.ContextBuilder()
+    _orig = _b.retrieve
+
+    def _fake(*a, **k):
+        return {"memory": "伙伴：困了 休息一会 | 昔涟：人家挑花束时会顺手折几根麦穗。"}
+
+    _b.retrieve = _fake
+    try:
+        pr = _b.build(
+            task="在吗", history=[], observations=[], tool_desc="-",
+            session_id="sc-mem-half", owner="local",
+        )
+    finally:
+        _b.retrieve = _orig
+    assert "麦穗" not in pr, "记忆里她自己那半句还在"
+    assert "困了" in pr, "他那半句被误删"
+
+
 @check("她做过的事: 记一笔 + 会进提示词")
 def _():
     import config as _cfg
