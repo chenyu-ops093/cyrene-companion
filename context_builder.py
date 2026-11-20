@@ -1027,17 +1027,16 @@ class ContextBuilder:
         except Exception:
             pass
 
-        # 长期记忆只留"他说的那半"——记忆条目是"伙伴：… | 昔涟：…"两半，
-        # 她老把自己那半原样搬回来（"人家挑花束的时候…麦穗"就是这么被复述的）。
+        # 长期记忆里那两半都留着（她该看见自己说过什么，这是她的连续性），
+        # 但明说"别原句搬回来"——"人家挑花束的时候…麦穗"就是照搬造成的。
         try:
             if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
-                _kept = []
-                for _ln in str(retrieval.get("memory") or "").split("\n"):
-                    for _part in str(_ln).split(" | "):
-                        _his = _part.split("昔涟：")[0].strip()
-                        if _his:
-                            _kept.append(_his)
-                retrieval["memory"] = "\n".join(_kept)
+                _mem = str(retrieval.get("memory") or "")
+                if "昔涟：" in _mem and "别原句搬回来" not in _mem:
+                    retrieval["memory"] = (
+                        "（「昔涟：」后面是你以前说过的话——可以想起来，别原句搬回来；"
+                        "换个说法，或者干脆不提。）\n" + _mem
+                    )
         except Exception:
             pass
 

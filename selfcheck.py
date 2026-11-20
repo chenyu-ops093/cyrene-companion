@@ -155,7 +155,7 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
-@check("长期记忆只留他那一半（她会照搬自己旧话）")
+@check("长期记忆: 她的旧话还在，但标注了别照搬")
 def _():
     import context_builder as _cb
 
@@ -163,7 +163,7 @@ def _():
     _orig = _b.retrieve
 
     def _fake(*a, **k):
-        return {"memory": "伙伴：困了 休息一会 | 昔涟：人家挑花束时会顺手折几根麦穗。"}
+        return {"memory": "伙伴：困了 休息一会\n昔涟：人家挑花束时会顺手折几根麦穗。"}
 
     _b.retrieve = _fake
     try:
@@ -173,8 +173,9 @@ def _():
         )
     finally:
         _b.retrieve = _orig
-    assert "麦穗" not in pr, "记忆里她自己那半句还在"
+    assert "麦穗" in pr, "她自己那半句被删了（她该看见自己说过什么）"
     assert "困了" in pr, "他那半句被误删"
+    assert "别原句搬回来" in pr, "缺『别照搬』的标注"
 
 
 @check("她做过的事: 记一笔 + 会进提示词")
