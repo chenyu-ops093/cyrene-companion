@@ -182,6 +182,8 @@ def ensure_started() -> bool:
         while time.time() < deadline:
             if is_up():
                 _logger.info("本地 TTS 已就绪")
+                # 刚起来：让页面下一次重跑立刻看到"已就绪"（平时 state 是缓存 8 秒的）
+                _INFO_CACHE["ts"] = 0.0
                 return True
             tick += 1
             if tick % 10 == 0:
@@ -410,14 +412,29 @@ def synthesize(text: str, speed: float = 1.0, use_cache: bool = True) -> bytes |
         return None
 
 
-def info() -> dict:
-    """给 UI 看的状态。"""
+_INFO_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+def info(ttl: float = 8.0, force: bool = False) -> dict:
+    """给 UI 看的状态。
+
+    这个函数会被页面在**每次重跑**时调用（Streamlit 里点任何一个控件都会重跑整页）。
+    而服务没起来时 requests 会一直等到超时 —— 1.5 秒 × 每次交互 = 页面一直发卡。
+    所以：状态缓存 ttl 秒（默认 8 秒），单次探测只等 0.6 秒。
+    真正要立刻看最新状态的地方（比如「启动声音」之后）传 force=True。
+    """
+    now = time.time()
+    cached = _INFO_CACHE.get("data")
+    if not force and cached and (now - float(_INFO_CACHE.get("ts") or 0.0)) < ttl:
+        return dict(cached)
     try:
         import requests
 
-        resp = requests.get(f"{BASE_URL}/health", timeout=1.5)
+        resp = requests.get(f"{BASE_URL}/health", timeout=0.6)
         data = resp.json()
         data["url"] = BASE_URL
-        return data
     except Exception as exc:
-        return {"ok": False, "url": BASE_URL, "error": str(exc)[:100]}
+        data = {"ok": False, "url": BASE_URL, "error": str(exc)[:100]}
+    _INFO_CACHE["ts"] = now
+    _INFO_CACHE["data"] = dict(data)
+    return dict(data)

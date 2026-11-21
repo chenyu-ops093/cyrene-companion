@@ -84,6 +84,24 @@ def topic_ok(kind: str, task: str) -> bool:
     return any(w in t for w in words)
 
 
+def detail_block(item: str) -> str:
+    """「这一轮可以顺带讲的那件小事」提示块。
+
+    写法上钉死三件事：
+      · 用真的换行（原来写成 "\\\\n"，模型看到的是字面反斜杠 n）
+      · 允许不接（"接不上就别硬塞"），不然他会觉得她答非所问
+      · 不许把清单原句念出来（"人家挑花束的时候…"被逐字搬了十几轮）
+    """
+    return (
+        "\n<next_detail>\n"
+        "（他这轮在聊那些地方，可以顺带讲一件；接不上就别硬塞。"
+        "内容按下面那件事来，但话要重新组织——一句话带过，说完就停；"
+        "别把清单上的字念出来，也别每次都从「人家挑花束的时候」开头。）\n"
+        f"{str(item or '')[:140]}\n"
+        "</next_detail>\n"
+    )
+
+
 class ContextBuilder:
     def __init__(self) -> None:
         # 这段「灵魂设定」与原项目完全一致（注意保留双花括号 {{ }}）
@@ -165,6 +183,8 @@ class ContextBuilder:
         self._retrieval_cache: dict[str, dict] = {}
         # 一轮只挑一次"重话"（同一轮的多次 build 必须拿到同一句，否则会连挑几条、把冷却烧光）
         self._heavy_cache: dict[str, tuple] = {}
+        # 同理：一轮只从"可以讲的小事"里挑一件（挑一次就记一笔账，不能一轮记好几笔）
+        self._detail_cache: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # 检索（一轮只做一次）
@@ -1262,24 +1282,36 @@ class ContextBuilder:
         try:
             # 原来只要检索到的 lore 里出现"哀丽秘榭"就强行塞一条"这一轮就讲这件"——
             # 于是他说"困了"她也会突然讲麦穗。现在要求**他这句话本身**在聊故乡。
+            # "那里"太泛（"那儿挺好的"都会命中），2026-11-20 去掉。
             _asks_place = any(
                 w in str(task or "")
-                for w in ("哀丽秘榭", "故乡", "家乡", "村子", "麦田", "童年", "小时候", "那里", "秘榭")
+                for w in ("哀丽秘榭", "故乡", "家乡", "村子", "麦田", "童年", "小时候", "秘榭")
             )
             if _asks_place and "哀丽秘榭" in str(retrieval.get("lore") or ""):
                 import place_lore as _pl
 
-                _said = " ".join(
-                    str((m or {}).get("content") or "") for m in (history or []) if isinstance(m, dict)
-                )
-                _item = _pl.pick(_said)
-                if _item:
-                    next_detail_block += (
-                        "\\n<next_detail>\\n"
-                        "（这一轮就讲这一件，用你自己的话说；别换、也别添清单外的细节）\\n"
-                        f"{_item[:140]}\\n"
-                        "</next_detail>\\n"
+                # 一轮只挑一次：同一轮 build 多次，必须拿到同一件、也只记一笔账
+                _dkey = f"{session_id or '-'}|{task or ''}"
+                _cached = self._detail_cache.get(_dkey)
+                if _cached is None:
+                    _said = " ".join(
+                        str((m or {}).get("content") or "") for m in (history or []) if isinstance(m, dict)
                     )
+                    # 她最近自己说的话：刚讲完的那件这一轮先跳过（不然会连着讲同一件）
+                    _recent_hers = " ".join(
+                        str((m or {}).get("content") or "")
+                        for m in (history or [])[-6:]
+                        if isinstance(m, dict) and m.get("role") == "assistant"
+                    )
+                    _item = _pl.pick(_said, recent=_recent_hers)
+                    if _item:
+                        _pl.mark(_item)
+                    if len(self._detail_cache) > 8:
+                        self._detail_cache.clear()
+                    self._detail_cache[_dkey] = _item
+                    _cached = _item
+                if _cached:
+                    next_detail_block += detail_block(_cached)
         except Exception:
             pass
 

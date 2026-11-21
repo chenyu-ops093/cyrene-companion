@@ -83,6 +83,57 @@ class AssetsTest(unittest.TestCase):
         self.assertTrue(assets.AI_AVATAR)
 
 
+class RerunCacheTest(unittest.TestCase):
+    """每次重跑都要用的缓存：命中就不要再算，过期就得重算。"""
+
+    def setUp(self):
+        from ui import rerun_cache
+
+        rerun_cache.drop()
+
+    def test_hit_within_ttl(self):
+        from ui import rerun_cache
+
+        calls = []
+
+        def make():
+            calls.append(1)
+            return len(calls)
+
+        self.assertEqual(rerun_cache.cached("k", 60, make), 1)
+        self.assertEqual(rerun_cache.cached("k", 60, make), 1)
+        self.assertEqual(len(calls), 1, "ttl 内不该重复执行")
+
+    def test_expired_recomputes(self):
+        from ui import rerun_cache
+
+        calls = []
+
+        def make():
+            calls.append(1)
+            return len(calls)
+
+        rerun_cache.cached("k", 0, make)
+        self.assertEqual(rerun_cache.cached("k", 0, make), 2, "ttl=0 必须重算")
+
+    def test_drop_prefix_and_exception_not_cached(self):
+        from ui import rerun_cache
+
+        rerun_cache.cached("reading_notes", 60, lambda: 1)
+        rerun_cache.cached("rag_counts", 60, lambda: 2)
+        rerun_cache.drop("reading")
+        self.assertEqual(rerun_cache.cached("reading_notes", 60, lambda: 9), 9)
+        self.assertEqual(rerun_cache.cached("rag_counts", 60, lambda: 8), 2)
+
+        def boom():
+            raise ValueError("boom")
+
+        with self.assertRaises(ValueError):
+            rerun_cache.cached("bad", 60, boom)
+        with self.assertRaises(ValueError):
+            rerun_cache.cached("bad", 60, boom)  # 异常不该被缓存成结果
+
+
 class FacadeKeptTest(unittest.TestCase):
     """app.py 里必须还能拿到这些名字——搬走的是实现，不是接口。"""
 

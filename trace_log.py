@@ -18,6 +18,9 @@ import config
 _LOCK = threading.Lock()
 _MAX_BYTES = 8 * 1024 * 1024
 
+# read_events 的结果缓存：key = (路径, 大小, mtime_ns, 过滤条件…)
+_READ_CACHE: dict = {}
+
 # 允许测试时替换 trace 文件（selfcheck 用临时文件，不碰真实 trace.jsonl）
 TRACE_PATH = None
 
@@ -124,12 +127,33 @@ def read_events(
 
     只读文件末尾 max_bytes，避免 trace.jsonl 长大后把内存吃满；
     越界会丢掉半行，所以先读一行丢弃。
+
+    结果按「文件大小 + mtime」缓存：UI 在每次重跑都会读一次，8MB 的文件
+    每次解析要 ~80ms，而文件只有在写新 trace 时才会变。
     """
     path = _trace_path()
     if not path.is_file():
         return []
     try:
-        size = path.stat().st_size
+        stat = path.stat()
+        cache_key = (
+            str(path),
+            stat.st_size,
+            stat.st_mtime_ns,
+            session_id,
+            turn_id,
+            int(limit or 50),
+            int(max_bytes),
+        )
+    except OSError:
+        return []
+
+    hit = _READ_CACHE.get(cache_key)
+    if hit is not None:
+        return list(hit)
+
+    try:
+        size = stat.st_size
         with open(path, "rb") as handle:
             if size > max_bytes:
                 handle.seek(size - max_bytes)
@@ -153,4 +177,10 @@ def read_events(
         if turn_id and record.get("turn_id") != turn_id:
             continue
         events.append(record)
-    return events[-max(1, min(int(limit or 50), 500)):]
+    events = events[-max(1, min(int(limit or 50), 500)):]
+
+    # 只留最近几条：文件一变 key 就变了，旧 key 没用了
+    if len(_READ_CACHE) >= 8:
+        _READ_CACHE.clear()
+    _READ_CACHE[cache_key] = list(events)
+    return list(events)

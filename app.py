@@ -158,6 +158,7 @@ from ui.key_setup import _key_setup_panel  # noqa: E402  —— 门面，老代�
 from ui.sessions import _session_label, _switch_session, _resolve_session_id  # noqa: E402  —— 门面，老代码照旧用这些名字
 from ui.assets import _asset, LOGO, USER_AVATAR, AI_AVATAR  # noqa: E402  —— 门面，老代码照旧用这些名字
 from ui.pages import _goto, _render_diary_page, _render_timeline_page  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.rerun_cache import cached as _cached, drop as _cache_drop  # noqa: E402  —— 贵的东西别每次重跑都算
 from ui.voice import _audio_mime, _play_voice_minimax, play_voice  # noqa: E402  —— 门面，老代码照旧用这些名字
 
 
@@ -446,6 +447,20 @@ st.markdown("当前使用的模型：`" + MODEL + "` —— *“你答应过会�
 # ================= TTS =================
 
 
+# ================= 侧边栏要用的只读数据源 =================
+# 注意：侧边栏里的 expander 默认是收起的，但 Streamlit **照样会执行里面的代码**，
+# 所以这些读取每一轮交互都会跑一遍。集合/统计都缓存几十秒：
+# 347 篇文章整读一次约 110ms，统计约 76ms——不缓存的话，点任何一个控件都要多付这些时间。
+def _reading_collection():
+    """她读过的文章（独立的 chroma 集合，和长期记忆分开）。"""
+    import chromadb as _chroma
+
+    _client = _chroma.PersistentClient(path=str(config.CHROMA_DIR))
+    return _client.get_or_create_collection("xilian_reading")
+
+
+def _reading_notes_snapshot() -> dict:
+    return _reading_collection().get(include=["documents", "metadatas"])
 
 
 # ================= 侧边栏 =================
@@ -755,11 +770,7 @@ with st.sidebar:
 
         with st.expander("她读过的"):
             try:
-                import chromadb as _chroma
-
-                _client = _chroma.PersistentClient(path=str(config.CHROMA_DIR))
-                _col = _client.get_or_create_collection("xilian_reading")
-                _got = _col.get(include=["documents", "metadatas"])
+                _got = _cached("reading_notes", 60.0, _reading_notes_snapshot)
                 _docs = _got.get("documents") or []
                 _ids = _got.get("ids") or []
                 _metas = _got.get("metadatas") or []
@@ -803,16 +814,30 @@ with st.sidebar:
                         st.session_state.pop("read_preview", None)
                         st.rerun()
 
-            for _doc, _id, _meta in zip(_docs, _ids, _metas):
+            # 列表只画最近的一小段：每篇 = 两列 + 一条 markdown + 一个删除按钮。
+            # 347 篇就是一千多个元素，浏览器每次重跑都要重排一遍 —— 这是侧边栏最"重"的地方。
+            _reading_shown = int(st.session_state.get("_reading_shown") or 8)
+            _total_reading = len(_docs)
+            for _doc, _id, _meta in list(zip(_docs, _ids, _metas))[-_reading_shown:]:
                 _c1, _c2 = st.columns([6, 1])
                 _c1.markdown(f"**{(_doc or '')[:80]}**")
                 if _meta and _meta.get("source"):
                     _c1.caption(str(_meta.get("source"))[:60])
                 if _c2.button("✕", key=f"del_read_{_id}"):
                     try:
-                        _col.delete(ids=[_id])
+                        _reading_collection().delete(ids=[_id])
+                        _cache_drop("reading_notes")   # 删完让下次重跑立刻重新读
                     except Exception:
                         pass
+                    st.rerun()
+
+            if _total_reading > _reading_shown:
+                if st.button(
+                    f"显示更多（还有 {_total_reading - _reading_shown} 篇）",
+                    key="btn_reading_more",
+                    **wide(),
+                ):
+                    st.session_state["_reading_shown"] = _reading_shown + 20
                     st.rerun()
 
         # ---------------- 她的收藏 ----------------
@@ -969,7 +994,8 @@ with st.sidebar:
 
         # ---------------- 记忆状态 ----------------
         with st.expander("记忆状态"):
-            counts = rag.counts()
+            # 只做展示用的计数：缓存 60 秒，别每次重跑都去问一遍向量库（约 76ms）
+            counts = _cached("rag_counts", 60.0, rag.counts)
             stats = store.stats()
 
             choice = st.radio(
@@ -1307,10 +1333,13 @@ if _codes:
             for _r in range(0, len(_codes), _per_row):
                 _cols = st.columns(_per_row)
                 for _i, _code in enumerate(_codes[_r : _r + _per_row]):
-                    _p = config.STICKER_DIR / f"{_code}.png"
                     with _cols[_i]:
-                        if _p.is_file():
-                            st.image(str(_p), width=52, caption=_code)
+                        # 走 static 直链：省掉服务端"读图 + 缩到 52px 再编码"（约 2.5ms/张，
+                        # 12 张就是 30ms，而且每次重跑都要重来一遍）
+                        if (config.BASE_DIR / "static" / "stickers" / f"{_code}.png").is_file():
+                            st.image(f"/app/static/stickers/{_code}.png", width=52, caption=_code)
+                        elif (config.STICKER_DIR / f"{_code}.png").is_file():
+                            st.image(str(config.STICKER_DIR / f"{_code}.png"), width=52, caption=_code)
                         if st.button("选" if _code != _queued else "已选",
                                      key=f"pick_sticker_{_code}", use_container_width=True):
                             st.session_state["queued_sticker"] = _code
@@ -1319,7 +1348,10 @@ if _codes:
         if _queued:
             _q1, _q2, _q3, _q4 = st.columns([1, 1, 1, 5])
             _qp = config.STICKER_DIR / f"{_queued}.png"
-            if _qp.is_file():
+            _q_static = config.BASE_DIR / "static" / "stickers" / f"{_queued}.png"
+            if _q_static.is_file():
+                _q1.image(f"/app/static/stickers/{_queued}.png", width=44)
+            elif _qp.is_file():
                 _q1.image(str(_qp), width=44)
             if _q2.button("单独发", key="send_queued_only", use_container_width=True):
                 st.session_state["pending_turn"] = {
