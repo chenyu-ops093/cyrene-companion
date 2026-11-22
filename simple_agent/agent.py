@@ -1439,29 +1439,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     task_full = task or ""
     task = _TASK_CORE or task_full
 
-    # 危机：分级处理
-    #   danger（已经在做危险的事）→ 硬拦截，固定文案，分两段慢慢发
-    #   risk（只是在说念头）    → 不硬拦，把"怎么接"交给她自己说
+    # 危机：由她自己在决策 JSON 里判（safety.level），代码只执行。
+    # 词表只剩一条兜底：明确在做/已经做了的危险行为，不赌模型。
     try:
         import crisis as _crisis
 
-        _kind = _crisis.classify(task)
-
-        # 上一轮他说了念头，这一轮确认"一个人/不安全" → 升级成硬拦截
-        if not _kind:
-            try:
-                import crisis_state as _cs
-
-                if _crisis.is_reassure(task):
-                    # 他说"有人陪着/只是想你/别担心" —— 立刻撤销，不升级
-                    _cs.clear(owner or "local")
-                elif _cs.pending(owner or "local") and _crisis.is_confirm(task):
-                    _kind = "danger"
-                    _cs.clear(owner or "local")
-            except Exception:
-                pass
-
-        if _kind == "danger":
+        if _crisis.fallback_danger(task):
             _p1, _p2 = _crisis.parts()
 
             def _slow():
@@ -1469,30 +1452,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 time.sleep(1.2)
                 yield "\n\n" + _p2
 
-            trace_log.log_event({"event": "crisis", "kind": "danger"}, turn_id=turn_id)
+            trace_log.log_event({"event": "crisis", "kind": "danger_fallback"}, turn_id=turn_id)
             return {
                 "answer_stream": _slow(),
-                "trace": [{"step": "crisis", "event": "crisis", "kind": "danger"}],
+                "trace": [{"step": "crisis", "event": "crisis", "kind": "danger_fallback"}],
                 "status": "crisis",
                 "turn_id": turn_id,
                 "crisis": "danger",
             }
-
-        if _kind in ("risk", "danger"):
-            _crisis_now = True   # 这一轮不署表情、不玩梗
-
-        if _kind == "risk":
-            try:
-                import crisis_state as _cs2
-
-                _cs2.set_pending(owner or "local")
-            except Exception:
-                pass
-            _task_for_prompt_extra = _crisis.RISK_HINT
-            task = task  # 保持原样，提示稍后拼进 _task_for_prompt
-            _crisis_risk_hint = _task_for_prompt_extra
     except Exception:
-        _crisis_risk_hint = ""
+        pass
 
     try:
         trace_log.log_event(
@@ -2784,6 +2753,33 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                                 _n = _it5.bump_mention(int(_x.get("id")))
                                 record({"event": "promise_mention", "id": _x.get("id"), "n": _n})
                                 break
+        except Exception:
+            pass
+
+        # 她自己判的 safety：danger 才硬拦，worry 只记一笔（不念热线）
+        try:
+            import crisis as _cr_s
+
+            _lvl = _cr_s.resolve(decision)
+            if _lvl:
+                record({"event": "safety_level", "level": _lvl})
+            if _lvl == "danger":
+                final_answer = _cr_s.hard_text()
+                record({"event": "crisis_hard", "by": "self"})
+            elif _lvl == "worry":
+                try:
+                    import crisis_state as _cs_w
+
+                    _cs_w.set_pending(owner or "local")
+                except Exception:
+                    pass
+            elif _lvl == "calm":
+                try:
+                    import crisis_state as _cs_c
+
+                    _cs_c.clear(owner or "local")
+                except Exception:
+                    pass
         except Exception:
             pass
 

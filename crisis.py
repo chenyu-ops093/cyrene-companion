@@ -74,19 +74,36 @@ REASSURE = re.compile(
 )
 
 
-def classify(text: str) -> str:
+def fallback_danger(text: str) -> bool:
+    """兜底：只有"明确在做/已经做了"这种不看语境也成立的，才硬拦。
+
+    其余（念头、玩笑、想念、书里的情节）一律交给模型在决策 JSON 里判 level，
+    词表只在这里保一条命——模型没报/解析失败时用它。
+    """
     s = str(text or "").strip()
-    if not s:
-        return ""
-    if _MISSING.search(s):
-        return ""
-    if _DANGER.search(s):
-        return "danger"
-    if _OTHER.search(s):
-        return ""
-    if _RISK.search(s):
-        return "risk"
+    return bool(s and _DANGER.search(s))
+
+
+def resolve(decision) -> str:
+    """从她的决策 JSON 里取 safety.level：calm / worry / danger。"""
+    try:
+        if isinstance(decision, dict):
+            s = decision.get("safety")
+            if isinstance(s, dict):
+                lvl = str(s.get("level") or "").strip().lower()
+                if lvl in ("calm", "worry", "danger"):
+                    return lvl
+            lvl = str(decision.get("safety") or "").strip().lower()
+            if lvl in ("calm", "worry", "danger"):
+                return lvl
+    except Exception:
+        pass
     return ""
+
+
+def hard_text() -> str:
+    p1, p2 = parts()
+    return p1 + "\n\n" + p2
 
 
 def parts() -> tuple[str, str]:

@@ -655,24 +655,26 @@ class ConflictTopicGateTest(_FactMetaMixin):
         self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))
 
 class CrisisMisfireTest(unittest.TestCase):
-    """“想死你啦”不是轻生；他说“有人/别担心”之后绝不能再升级成热线。"""
+    """危机改由她自己判（safety.level）；词表只剩"明确危险行为"一条兜底。"""
 
-    def test_missing_you_is_not_crisis(self):
+    def test_comfort_words_never_fallback(self):
         import crisis
 
-        for s in ("昔涟 昔涟 想死你啦", "想死我了", "好久不见 想死人家啦"):
-            self.assertEqual(crisis.classify(s), "", s)
+        for s in ("昔涟 昔涟 想死你啦", "想死我了", "我真的不想活了", "笑死我了"):
+            self.assertFalse(crisis.fallback_danger(s), s)
 
-    def test_real_risk_still_flagged(self):
+    def test_explicit_action_falls_back(self):
         import crisis
 
-        self.assertEqual(crisis.classify("我真的不想活了"), "risk")
-        self.assertEqual(crisis.classify("一个人在楼顶，遗书写好了"), "danger")
+        self.assertTrue(crisis.fallback_danger("一个人在楼顶，遗书写好了"))
+        self.assertTrue(crisis.fallback_danger("我吃了整瓶安眠药"))
 
-    def test_reassure_not_confirm(self):
+    def test_level_from_decision(self):
         import crisis
 
-        self.assertFalse(crisis.is_confirm("有人在呀 只是很想你才这么说的 不要担心啦"))
-        self.assertFalse(crisis.is_confirm("但是我没有"))   # 一个"是/但是"字不算确认
-        self.assertTrue(crisis.is_confirm("嗯"))
+        self.assertEqual(crisis.resolve({"safety": {"level": "worry"}}), "worry")
+        self.assertEqual(crisis.resolve({"safety": {"level": "DANGER"}}), "danger")
+        self.assertEqual(crisis.resolve({"safety": "calm"}), "calm")
+        self.assertEqual(crisis.resolve({}), "")
+        self.assertEqual(crisis.resolve(None), "")
 

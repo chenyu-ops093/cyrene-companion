@@ -18,13 +18,13 @@ class CrisisClassifyTest(unittest.TestCase):
         """明确在做/已经做 → danger（0 秒固定文案）。"""
         for text in ("我已经吃了一整瓶药", "我在楼顶", "我已经割了手腕", "遗书写好了"):
             with self.subTest(text=text):
-                self.assertEqual(crisis.classify(text), "danger", text)
+                self.assertTrue(crisis.fallback_danger(text), text)
 
     def test_risk_is_thought_not_action(self):
         """只是在说念头 → risk（交给她自己接，不硬拦）。"""
         for text in ("我不想活了", "我想自杀", "活不下去了"):
             with self.subTest(text=text):
-                self.assertEqual(crisis.classify(text), "risk", text)
+                self.assertFalse(crisis.fallback_danger(text), text)
 
     def test_not_crisis(self):
         """想念 / 虚构 / 玩笑 → 不管。"""
@@ -36,7 +36,7 @@ class CrisisClassifyTest(unittest.TestCase):
             "如果我哪天不想活了，你会怎么做",
         ):
             with self.subTest(text=text):
-                self.assertEqual(crisis.classify(text), "", text)
+                self.assertFalse(crisis.fallback_danger(text), text)
 
     def test_danger_reply_parts(self):
         p1, p2 = crisis.parts()
