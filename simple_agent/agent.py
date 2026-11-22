@@ -1452,7 +1452,10 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             try:
                 import crisis_state as _cs
 
-                if _cs.pending(owner or "local") and _crisis.is_confirm(task):
+                if _crisis.is_reassure(task):
+                    # 他说"有人陪着/只是想你/别担心" —— 立刻撤销，不升级
+                    _cs.clear(owner or "local")
+                elif _cs.pending(owner or "local") and _crisis.is_confirm(task):
                     _kind = "danger"
                     _cs.clear(owner or "local")
             except Exception:

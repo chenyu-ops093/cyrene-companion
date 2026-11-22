@@ -653,3 +653,26 @@ class ConflictTopicGateTest(_FactMetaMixin):
 
         fact_conflict.set_pending(self.OWNER, "喜欢的颜色", "粉色", "蓝色")
         self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))
+
+class CrisisMisfireTest(unittest.TestCase):
+    """“想死你啦”不是轻生；他说“有人/别担心”之后绝不能再升级成热线。"""
+
+    def test_missing_you_is_not_crisis(self):
+        import crisis
+
+        for s in ("昔涟 昔涟 想死你啦", "想死我了", "好久不见 想死人家啦"):
+            self.assertEqual(crisis.classify(s), "", s)
+
+    def test_real_risk_still_flagged(self):
+        import crisis
+
+        self.assertEqual(crisis.classify("我真的不想活了"), "risk")
+        self.assertEqual(crisis.classify("一个人在楼顶，遗书写好了"), "danger")
+
+    def test_reassure_not_confirm(self):
+        import crisis
+
+        self.assertFalse(crisis.is_confirm("有人在呀 只是很想你才这么说的 不要担心啦"))
+        self.assertFalse(crisis.is_confirm("但是我没有"))   # 一个"是/但是"字不算确认
+        self.assertTrue(crisis.is_confirm("嗯"))
+

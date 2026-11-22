@@ -100,7 +100,7 @@ if not exist ".env" (
   pause
   exit /b
 )
-python -m streamlit run app.py --server.port 8501 --server.headless true
+python -m streamlit run app.py --server.port 8501 --server.headless true --server.enableStaticServing true
 pause
 """
 
@@ -136,7 +136,7 @@ README_TXT = """昔涟 · 最小版（无语音 / 无 QQ / 不含任何人的记
     2) 在命令行里装依赖：
          pip install -r requirements.txt
     3) 复制 .env.example 为 .env，填上你自己的 API Key
-    4) 双击 start.bat（或运行：python -m streamlit run app.py）
+    4) 双击 start.bat（或运行：python -m streamlit run app.py --server.enableStaticServing true）
     5) 浏览器打开 http://127.0.0.1:8501
 
 三、第一次见面

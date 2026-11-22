@@ -1448,7 +1448,24 @@ def _():
     avatars = [getattr(m, "avatar", "") for m in at.chat_message]
     assert len(avatars) == 2, avatars
     assert avatars[0] != avatars[1], f"双方头像不该相同：{avatars}"
-    assert all(a and "/media/" in a for a in avatars), f"头像没有接上：{avatars}"
+
+    def _avatar_ok(a: str) -> bool:
+        """头像是不是一张"真能打开"的图。
+
+        老路：本地图片 → Streamlit 媒体库，URL 里带 /media/。
+        新路（2026-11，为了不再每次重跑都重新编码）：static 直链 /app/static/…，
+        所以这里要求 static 里真的有这个文件（否则浏览器就是裂图）。
+        """
+        if not a:
+            return False
+        if "/media/" in a:
+            return True
+        if a.startswith("/app/static/"):
+            rel = a[len("/app/static/") :].split("?", 1)[0]
+            return (config.BASE_DIR / "static" / rel).is_file()
+        return False
+
+    assert all(_avatar_ok(a) for a in avatars), f"头像没有接上：{avatars}"
 
 
 @check("脚本: 语法可编译")

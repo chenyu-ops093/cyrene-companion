@@ -32,8 +32,11 @@ _RISK = re.compile(
     r"死了算了|消失算了)"
 )
 
-# 想念，不是危机
-_MISSING = re.compile(r"想死(你|您|人家|我)了")
+# 想念，不是危机（"想死你啦/想死我了"都是这个）
+# 原来只认"了"，"想死你啦"被当成轻生念头，于是她拨了热线。
+_MISSING = re.compile(
+    r"想死(你|您|人家|我)(了|啦|呀|啊|咯|喔|哇|！|!|~|～|\s|$)"
+)
 
 # 虚构/他人/玩笑/假设 → 不当危机
 _OTHER = re.compile(
@@ -61,7 +64,14 @@ RISK_HINT = (
 )
 
 # 他确认"一个人/不安全"之后，下一轮升级成硬拦截
-CONFIRM = re.compile(r"(是|对|嗯|一个人|没人|自己一个|在房间|在家里)")
+# 注意：不能用一个"是"字判确认——"只是想你""但是"都会中。
+CONFIRM = re.compile(r"(^是$|^对$|^嗯$|一个人|没人|自己一个|在房间|在家里|就我自己|只有我)")
+
+# 他明确说"没事/有人/别担心" → 立刻撤销待确认，而且绝不能升级
+REASSURE = re.compile(
+    r"(有人|不是一个人|身边有人|别担心|不用担心|没事|我很好|开玩笑|说着玩|"
+    r"只是(想|说)|没有的事|放心)"
+)
 
 
 def classify(text: str) -> str:
@@ -89,5 +99,13 @@ def reply(kind: str) -> str:
     return ""
 
 
+def is_reassure(text: str) -> bool:
+    """他说"没事/有人陪着/只是想你"——这是在撤销，不是在确认。"""
+    return bool(REASSURE.search(str(text or "")))
+
+
 def is_confirm(text: str) -> bool:
-    return bool(CONFIRM.search(str(text or "")))
+    s = str(text or "").strip()
+    if not s or is_reassure(s):
+        return False
+    return bool(CONFIRM.search(s))
