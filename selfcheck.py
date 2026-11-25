@@ -227,6 +227,37 @@ def _():
         assert ("那不是人家走过的路" in blk) or ("记得的是那个故事" in blk), f"缺承接说法：{task}"
         assert "可以说「人家走过」" not in blk, task
         assert "两种记忆" in blk, f"缺记忆两分：{task}"
+        # 身份不是证明题：不许论证、不许下结论（2026-11-22 加）
+        assert "身份不是一道证明题" in blk, f"缺「身份不当证明题」的分寸：{task}"
+        assert "不要论证" in blk and "不要给结论" in blk, f"缺「不论证/不下结论」：{task}"
+
+    # 平时问"你是谁"、或拿她和故事里的她比，都只要一句分寸，不该把整段来历端出来（2026-11-22 加）
+    for _plain_task in ("你是谁", "你和故事里的昔涟是同一个人吗"):
+        p_plain = b.build(task=_plain_task, history=[], observations=[], tool_desc="-",
+                          session_id="onto-check-plain", owner="local", style=style_card())
+        assert "<her_origin_story>" not in p_plain, f"「{_plain_task}」就把来历端上来了"
+
+
+@check("承接: 有历史时会带「先结算上一轮」，且位置在历史与当前这句之间")
+def _():
+    import context_builder as cb
+    from simple_agent.agent import style_card
+
+    b = cb.ContextBuilder()
+    hist = [
+        {"role": "user", "content": "妈妈"},
+        {"role": "assistant", "content": "这么叫是想撒娇，还是真有事？"},
+    ]
+    p = b.build(task="撒个娇啦", history=hist, observations=[], tool_desc="-",
+                session_id="cont-check", owner="local", style=style_card())
+    assert "<settle_last_turn>" in p, "有历史却没带结算提示"
+    i_hist, i_settle, i_task = p.find("<history>"), p.find("<settle_last_turn>"), p.find("<task>")
+    assert 0 <= i_hist < i_settle < i_task, "结算提示的位置不对（要贴着当前这句）"
+
+    # 第一轮没有上一轮可结算，不该出现
+    p0 = b.build(task="妈妈", history=[], observations=[], tool_desc="-",
+                 session_id="cont-check0", owner="local", style=style_card())
+    assert "<settle_last_turn>" not in p0, "第一轮就带了结算提示"
 
 
 @check("数据: 库里没有测试残留（blue/测试/example/USER_ 这类）")
@@ -1355,7 +1386,8 @@ def _():
     for token in ["<system>", "</system>", "<summary>", "<long_term_memory>", "<lore>", "<history>", "<tool_observations>", "<task>"]:
         assert token in prompt, f"缺少 {token}"
     assert "{tool_desc}" not in prompt, "tool_desc 没有被替换"
-    assert "你最喜欢的颜色是樱花般的粉色" in prompt, "人设文案被改动了"
+    # 压缩后这句话在 <system> 的「你自己的底色」里；断言换成不会随压缩变的锚点
+    assert "樱花般的粉色" in prompt, "人设文案（底色）被改动了"
     assert "get_time: 获取当前时间" in prompt
     assert "昔涟" in prompt
 

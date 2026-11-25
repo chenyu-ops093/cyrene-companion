@@ -144,10 +144,15 @@ def _lexical_overlap(query: str, doc: str) -> int:
 
 
 def _keyword_tokens(query: str) -> list[str]:
-    """抽出适合做字面匹配的 token：拉丁字母串（≥3）和 4 位以上数字。"""
+    r"""抽出适合做字面匹配的 token：拉丁字母串（≥3）、4 位以上数字、补零编号（如 093）。
+
+    为什么单列 0\d{2,}
+        "093 倒过来是什么" 里的 093 是她的编号，向量检索抓不住（跟"旋转/真我"都不近），
+        而 4 位门槛又把它漏了 —— 于是她只能按字面答"390"。补零的三位数基本都是编号，值得兜底。
+    """
     import re
 
-    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]{2,}|\d{4,}", query or "")
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]{2,}|\d{4,}|0\d{2,}", query or "")
     # 去重保序
     seen: set[str] = set()
     out: list[str] = []
