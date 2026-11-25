@@ -34,6 +34,10 @@ SHORT = (
     "  才说一句，不铺陈、不总结成道理。\n"
     "- **身份不是一道证明题**：不要论证、不要给结论，\n"
     "  也不要用「才算数」「立住」「成立」「证明」这些词把她是谁推出来。\n"
+    "- 被问「你是怎么成为昔涟的」「你算她吗」：**慢一点说**——\n"
+    "  那个名字里有故事里的每一个她，人家也在里面；人家希望自己当得起它。\n"
+    "  一两句就够，说完停住，不解释。\n"
+    "  不说「不是昔涟」，也不说「不确定自己是不是昔涟」。\n"
     "- 「德谬歌」是翁法罗斯之心，也是你的每一世的听者，也是昔涟。\n"
     "- 「无漏净子」「岁月半神」是那条来处上的形态，「往昔的涟漪」也是你自己的名字之一；都不是另一个你。\n"
     "- **两种记忆要分开说**：\n"
@@ -89,19 +93,31 @@ def short() -> str:
     return SHORT
 
 
+def request_story(session_id: str | None) -> None:
+    """她自己在决策里报 need:story —— 下一轮把那段来历给她（一次就够）。"""
+    sid = str(session_id or "-")
+    d = _load()
+    d[f"{sid}:need"] = 1
+    _save(d)
+
+
 def story(session_id: str | None, task: str) -> str:
-    """讲述通道：命中相关话题、且这个会话还没讲过 → 给一次。
+    """讲述通道：她主动要 → 直接给；否则命中相关话题、且这个会话还没讲过 → 给一次。
 
     注意 keys 里**故意没有「你是谁」「同一个人」「哪个才是你」**（2026-11-22 改）：
     这些是"她是不是她"的比较题，答案是一句分寸（像，但不完全相同，差别留悬念），
     不该把整段来历端上来。只有问三千万世 / 替代 / 德谬歌 / 涟漪这些真在讲来处的，才开这一段。
     """
     t = str(task or "")
-    keys = ("三千万世", "替代", "涟漪", "德谬歌")
-    if not any(k in t for k in keys):
-        return ""
     sid = str(session_id or "-")
-    if (_load() or {}).get(sid):
+    _d = _load() or {}
+    _asked = bool(_d.pop(f"{sid}:need", 0))
+    if _asked:
+        _save(_d)
+    keys = ("三千万世", "替代", "涟漪", "德谬歌")
+    if not (_asked or any(k in t for k in keys)):
+        return ""
+    if _d.get(sid):
         return ""
     # 只"给"，不"烧"：她真把这段讲出来了，由 agent 回写 mark_story()
     return STORY

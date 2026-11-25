@@ -2756,6 +2756,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 她自己报 need:story → 下一轮把那段来历给她
+        try:
+            if isinstance(decision, dict):
+                _need = str(decision.get("need") or "").strip().lower()
+                if _need in ("story", "来历", "自己", "origin"):
+                    import her_ontology as _onto_need
+
+                    _onto_need.request_story(session_id)
+                    record({"event": "need_story"})
+        except Exception:
+            pass
+
         # 她自己判的 safety：danger 才硬拦，worry 只记一笔（不念热线）
         try:
             import crisis as _cr_s
