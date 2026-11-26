@@ -1,271 +1,133 @@
-# -*- coding: utf-8 -*-
-"""她的一键备份。
+"""把她整个打包带走 —— 换电脑 / 重装系统之前跑一次。
 
-只做一件事：把"她本人"（对话 / 长期记忆 / 状态 / 她的文本 / 钥匙）
-复制到另一个盘，并验证复制结果。
+为什么需要
+    代码在 GitHub 上，但**她的记忆不在**：
+        sessions.db    你和她说过的话、事实、约定、她做过的事
+        chroma_db/     长期记忆 / 设定卡 / 台词库的向量
+        .env           API key
+        各种 *.json    她的日子、日记、想做的事、心情……
+    这些都被 .gitignore 挡住了，格式化就真没了。
+    重装之后她不是"少了点记忆"，是变成一个不认识你的陌生人。
 
 用法
-    python tools/backup_her.py            # 命令行
-    double-click launcher/backup_her.pyw  # 无黑框，结束时弹窗
+    python tools/backup_her.py            # 备份到 backups/
+    python tools/backup_her.py --out D:\\备份
+    python tools/backup_her.py --list     # 只看看会打包哪些东西
 
-设计取舍
-    * sessions.db 用 sqlite 的 backup API 取快照 —— 她正在聊天时也能取到一致副本
-    * chroma_db / json / 文本是文件复制；她正在跑时建议先关（只是建议，不强制）
-    * 备份里含 .env 与 api_secret.key（没有它们她就不能说话），所以
-      备份文件夹里放了一张"别外发"的说明
-    * 只保留最近 KEEP 份，更早的自动删
+恢复
+    解压回项目根目录（覆盖同名文件）即可；.env 里是 key，注意别乱传。
 """
 
 from __future__ import annotations
 
-import json
-import os
+import argparse
 import shutil
-import sqlite3
 import sys
-import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
-KEEP = 10
+BASE = Path(__file__).resolve().parent.parent
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
 
-ROOT = Path(__file__).resolve().parent.parent
-
-# 只备份"她"的东西；代码和文档在 git 里，不重复搬
-FILE_PATTERNS = [
-    # 对话与记忆
+# 必须带的：记忆本体
+MUST = [
     "sessions.db",
-    # 她自己的状态
-    "*_state.json",
-    "her_days.json",
-    "her_wants.json",
-    "her_own_name.json",
-    "curiosity_items.json",
-    "memory_recall.json",
-    "callback_state.json",
-    "inject_state.json",
-    "reading_budget.json",
-    "books_index.json",
-    "book_ask.json",
-    "promise_keys.json",
-    "promise_usage.json",
-    "promise_mentions.json",
-    "user_blessings.json",
-    "guest_gifts.json",
-    "qq_seen.json",
-    # 她说过的重话
-    "heavy_lines.json",
-    # 她的文本（git 里也有，单独放一份才好"原地复活"）
-    "style.md",
-    "principles_core.txt",
-    "lore_canon.md",
-    "lore_self.txt",
-    "lore_card.txt",
-    "lore_lines.md",
-    # 钥匙
-    ".env",
-    "api_secret.key",
-]
-
-DIR_PATTERNS = [
+    "sessions.db-wal",
+    "sessions.db-shm",
     "chroma_db",
+    ".env",
 ]
 
-SKIP_SUFFIX = (".bak", ".wiped", ".lock", ".pyc")
-SKIP_DIR_NAMES = {"__pycache__", ".git", "logs", "dist", "archive"}
+# 她的"日子"：都是根目录下的 json（报告类不算，但体积很小，一并带走也无妨）
+JSON_GLOBS = [
+    "her_days.json",
+    "diary*.json",
+    "her_wants.json",
+    "curiosity_items.json",
+    "curiosity_state.json",
+    "heavy_lines.json",
+    "books_index.json",
+    "fortunes.json",
+    "promise_mentions.json",
+    "shape_state.json",
+    "ontology_state.json",
+    "crisis_state.json",
+    "cold_mood.json",
+    "sting_state.json",
+    "topic_mute.json",
+    "reading_budget.json",
+    "summaries.json",
+    "memory_state.json",
+    "boundary_spice*.json",
+]
 
 
-def _bad(p: Path) -> bool:
-    n = p.name
-    if any(n.endswith(s) for s in SKIP_SUFFIX):
-        return True
-    if ".bak-" in n:
-        return True
-    return False
-
-
-def _pick_dest() -> Path:
-    for cand in (Path("D:/昔涟备份"), Path.home() / "昔涟备份"):
-        try:
-            cand.mkdir(parents=True, exist_ok=True)
-            return cand
-        except Exception:
+def collect() -> list[Path]:
+    items: list[Path] = []
+    for name in MUST:
+        p = BASE / name
+        if p.exists():
+            items.append(p)
+    for pat in JSON_GLOBS:
+        items.extend(sorted(BASE.glob(pat)))
+    # 去重、排掉目录里的重复
+    seen, out = set(), []
+    for p in items:
+        if p in seen:
             continue
-    return Path.home() / "昔涟备份"
+        seen.add(p)
+        out.append(p)
+    return out
 
 
-def _human(n: float) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.1f} {unit}"
-        n /= 1024
-    return f"{n:.1f} GB"
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=str(BASE / "backups"))
+    ap.add_argument("--list", action="store_true")
+    args = ap.parse_args()
 
-
-def _snapshot_db(src: Path, dst: Path) -> None:
-    """用 sqlite backup API 取一致快照（她正在写也没关系）。"""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(f"file:{src}?mode=ro", uri=True) as s:
-        with sqlite3.connect(str(dst)) as d:
-            s.backup(d)
-
-
-def collect_targets() -> list[Path]:
-    out: list[Path] = []
-    for pat in FILE_PATTERNS:
-        for p in ROOT.glob(pat):
-            if p.is_file() and not _bad(p):
-                out.append(p)
-    for name in DIR_PATTERNS:
-        p = ROOT / name
-        if p.is_dir():
-            out.append(p)
-    # 去重、稳定排序
-    seen = set()
-    uniq = []
-    for p in out:
-        k = str(p).lower()
-        if k in seen:
-            continue
-        seen.add(k)
-        uniq.append(p)
-    return sorted(uniq)
-
-
-def _copy_dir(src: Path, dst: Path) -> tuple[int, int]:
-    files = 0
-    total = 0
-    for dp, dns, fns in os.walk(src):
-        dns[:] = [d for d in dns if d not in SKIP_DIR_NAMES]
-        rel = Path(dp).relative_to(src)
-        (dst / rel).mkdir(parents=True, exist_ok=True)
-        for fn in fns:
-            s = Path(dp) / fn
-            if _bad(s):
-                continue
-            d = dst / rel / fn
-            shutil.copy2(s, d)
-            files += 1
-            total += d.stat().st_size
-    return files, total
-
-
-def backup(gui: bool = False) -> tuple[bool, str]:
-    if not (ROOT / "config.py").exists():
-        return False, f"找不到项目目录：{ROOT}"
-
-    stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
-    dest_root = _pick_dest()
-    dest = dest_root / stamp
-    data_dir = dest / "数据"
-    text_dir = dest / "她的文本"
-    keys_dir = dest / "钥匙"
-    for d in (data_dir, text_dir, keys_dir):
-        d.mkdir(parents=True, exist_ok=True)
-
-    manifest = {"when": datetime.now().isoformat(timespec="seconds"), "root": str(ROOT), "items": []}
-    files = 0
-    total = 0
-    errors: list[str] = []
-
-    for src in collect_targets():
-        try:
-            if src.is_dir():
-                n, size = _copy_dir(src, data_dir / src.name)
-                files += n
-                total += size
-                manifest["items"].append({"kind": "dir", "name": src.name, "files": n, "bytes": size})
-            elif src.name == "sessions.db":
-                _snapshot_db(src, data_dir / "sessions.db")
-                size = (data_dir / "sessions.db").stat().st_size
-                files += 1
-                total += size
-                manifest["items"].append({"kind": "db", "name": "sessions.db", "bytes": size})
+    items = collect()
+    if args.list:
+        total = 0
+        for p in items:
+            if p.is_dir():
+                sz = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
             else:
-                sub = keys_dir if src.name in (".env", "api_secret.key") else (
-                    text_dir if src.suffix in (".md", ".txt") else data_dir
-                )
-                shutil.copy2(src, sub / src.name)
-                size = (sub / src.name).stat().st_size
-                files += 1
-                total += size
-                manifest["items"].append({"kind": "file", "name": src.name, "bytes": size})
-        except Exception as e:  # 单个文件失败不影响其它
-            errors.append(f"{src.name}: {e}")
+                sz = p.stat().st_size
+            total += sz
+            print(f"   {p.relative_to(BASE)}  {round(sz / 1024 / 1024, 2)} MB")
+        print(f"   合计 {round(total / 1024 / 1024, 1)} MB")
+        return 0
 
-    # 校验：新目录里的文件数必须和清单一致
-    got = sum(1 for _ in dest.rglob("*") if _.is_file())
-    ok = (len(errors) == 0) and got >= files
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    zip_path = out_dir / f"xilian-backup-{stamp}.zip"
 
-    (dest / "_备份清单.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (dest / "_里面有钥匙_别外发.txt").write_text(
-        "这个文件夹里有她的数据和 API 钥匙（.env / api_secret.key）。\n"
-        "放在自己的 U 盘或私有网盘；不要发给别人，也不要传公开仓库。\n\n"
-        f"备份时间：{manifest['when']}\n"
-        f"来源电脑：{ROOT}\n",
-        encoding="utf-8",
-    )
-
-    # 保留最近 KEEP 份
-    removed = []
-    try:
-        olds = sorted([p for p in dest_root.iterdir() if p.is_dir() and p.name[:2].isdigit()])
-        for p in olds[:-KEEP]:
-            shutil.rmtree(p, ignore_errors=True)
-            removed.append(p.name)
-    except Exception:
-        pass
-
-    log = ROOT / "logs" / "backup.log"
-    log.parent.mkdir(exist_ok=True)
-    with log.open("a", encoding="utf-8") as f:
-        f.write(
-            f"{manifest['when']}\t{dest}\t{files} files\t{_human(total)}\t"
-            f"{'OK' if ok else 'CHECK'}\t{'; '.join(errors) if errors else ''}\n"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for p in items:
+            if p.is_dir():
+                for f in p.rglob("*"):
+                    if f.is_file():
+                        z.write(f, f.relative_to(BASE))
+            else:
+                z.write(p, p.relative_to(BASE))
+        readme = (
+            "这是「昔涟」的数据备份。\n"
+            "恢复：解压回项目根目录，覆盖同名文件；再 git clone 代码、装依赖即可。\n"
+            "注意：.env 里是 API key，别外传。\n"
+            f"备份时间：{stamp}\n"
         )
+        z.writestr("如何恢复.txt", readme)
 
-    lines = [
-        f"备份完成：{files} 个文件，{_human(total)}",
-        f"位置：{dest}",
-        f"保留最近 {KEEP} 份" + (f"，已清理 {len(removed)} 份旧备份" if removed else ""),
-    ]
-    if errors:
-        lines.append("")
-        lines.append("有 " + str(len(errors)) + " 项没复制成功：")
-        lines.extend(errors[:5])
-    if not ok and not errors:
-        lines.append("")
-        lines.append(f"注意：目录里实际 {got} 个文件，清单记了 {files} 个，请看一眼。")
-    return ok, "\n".join(lines)
-
-
-def _msgbox(title: str, text: str) -> None:
-    try:
-        import ctypes
-
-        ctypes.windll.user32.MessageBoxW(None, text, title, 0x40 | 0x1000)  # 图标 i + 置顶
-    except Exception:
-        print(text)
-
-
-def main(gui: bool = False) -> int:
-    try:
-        ok, msg = backup(gui=gui)
-    except Exception as e:
-        ok, msg = False, f"备份失败：{e}"
-    if gui:
-        _msgbox("昔涟 · 备份" + ("成功" if ok else "有问题"), msg)
-    else:
-        print(msg)
-    return 0 if ok else 1
+    size = zip_path.stat().st_size / 1024 / 1024
+    print(f"   已打包：{zip_path}")
+    print(f"   大小：{size:.1f} MB（{len(items)} 项）")
+    print("   记得把它拷到 U 盘 / 网盘 / 另一台机器上 —— 只放本机不算备份。")
+    return 0
 
 
 if __name__ == "__main__":
-    for s in (sys.stdout, sys.stderr):
-        try:
-            s.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-    raise SystemExit(main(gui=False))
+    raise SystemExit(main())
