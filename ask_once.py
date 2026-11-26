@@ -172,11 +172,17 @@ def drop_repeated_questions(
         if _Q.search(seg):
             cur = _norm(seg)
             # 短问句（"哪个记混了？"）去掉标点只有 5 个字，够不到 6 的门槛 —— 完全一样就算重复
-            hit_old = any(
-                (_lcsub(cur, o) >= min_overlap) or (len(cur) <= 8 and cur == o)
-                for o in olds
-                if o
-            )
+            # 别太狠：除了"有 6 个字一样"，还要求相似度占这句的一半以上，
+            # 或者就是原样重复。沾边不删 —— 说过的话换个说法是允许的。
+            def _same(o: str) -> bool:
+                if not o:
+                    return False
+                if len(cur) <= 8 and cur == o:
+                    return True
+                n = _lcsub(cur, o)
+                return n >= max(min_overlap, int(len(cur) * 0.5))
+
+            hit_old = any(_same(o) for o in olds)
             # 短问句（"是改了吗？"）跟旧问句重合不到 6 个字，但只要提到已确认的话题就算
             def _grams(x: str) -> set[str]:
                 return {x[i : i + 2] for i in range(len(x) - 1)}

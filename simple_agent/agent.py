@@ -2201,7 +2201,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     _task_for_prompt += (
                         "\\n\\n【提示】你刚才已经说过这些："
                         + " ／ ".join(_mine[-3:])
-                        + "。**别用同样的开头或同样的句子**，换个说法；"
+                        + "。要是这一轮还得说同一件事：**换个说法，或者只说短的**，别整句复述（不是不许提，是别照搬）；"
                         "要接她自己的话茬（比如刚说过在看书，就顺着书说下去）。"
                     )
             except Exception:
