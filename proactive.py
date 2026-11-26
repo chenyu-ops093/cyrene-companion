@@ -221,6 +221,14 @@ def send(owner: str, reason: str, now: datetime | None = None, detail: dict | No
             session_id, "assistant", text, turn_id=turn_id, created_at=created_at
         )
         store.set_meta(f"proactive_last:{owner}", now.isoformat())
+        # 她自己主动说的这句也要进长期记忆 ——
+        # 原来只进对话、不进记忆库，于是隔一天问她"你上次说的那句"，她真的想不起来。
+        try:
+            import memory_rag as _mr
+
+            _mr.rag.add_memory("（这次是人家自己开口说的）", text, session_id=session_id, owner=owner)
+        except Exception:
+            pass
         # 这次真提到了她挂念的那件事 → 记一笔，隔几天才会再提
         try:
             if _want and _want.get("id") and str(_want.get("text")) in text:
