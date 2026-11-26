@@ -52,6 +52,7 @@ def main() -> int:
         "",
         "1. 身份卡（每轮都在）",
         "2. 讲述模式（聊到她的故事时）",
+        "2b. 自我揭示（只被问到时说一次）",
         "3. 语气卡（style.md 全文）",
         "4. 核心原则（principles_core.txt）",
         "5. 语域两档（日常 / 剧情）",
@@ -77,6 +78,14 @@ def main() -> int:
         import her_ontology as ho2
 
         add(_block("2. 讲述模式（her_ontology.STORY）", ho2.STORY, "真的讲了才会烧掉，一人一次"))
+    except Exception:
+        pass
+
+    # 2b 自我揭示
+    try:
+        import her_ontology as ho3
+
+        add(_block("2b. 自我揭示（her_ontology.SELF_REVEAL）", ho3.SELF_REVEAL, "只在被问到时说一次；不进日常"))
     except Exception:
         pass
 

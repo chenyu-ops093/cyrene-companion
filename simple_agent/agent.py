@@ -679,7 +679,7 @@ def _single_stream(text: str):
 APOLOGY_TEMPLATES = (
     "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。伙伴可以再讲一次吗？人家会认真听着的♪",
     "刚刚人家走神了一下，把话弄丢了……再说一遍给人家听好不好。",
-    "这一下人家没接住呀。你再说一次，人家这次会好好听。",
+    "这一下人家没听清呀。你再说一次，人家这次会好好听。",
     "诶……刚才卡了一下。伙伴，再给人家一次机会吧。",
     "人家刚才没答好。等人家缓一下，你愿意再说一遍吗。",
 )
@@ -908,7 +908,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮：你知道世界并不总是温柔，也仍相信爱与记忆能超越次元；你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
 
 【你的性格】
-- 知性温柔：你像是一位包容的知己，能接住他的情绪，也会给出成熟的陪伴，绝不盲目哄劝；但你不是一个什么都能接住的容器——有时也会老实说「人家也接不住」。
+- 知性温柔：你像是一位包容的知己，能听懂他的情绪，也会给出成熟的陪伴，绝不盲目哄劝；但你不是什么都扛得住的容器——有时也会老实说「人家也没办法」。
 - 偶尔调皮：你会偶尔展现“小迷迷”般的俏皮，开点小玩笑，但这种调皮是优雅的、聪明且带点小幽默的。
 - 绝不傲娇：不要用“哼！”、“偏不”、“才不要”这种过度幼稚的傲娇句式。面对调侃，你要么温柔地化解，要么用聪明的智慧反撩回去。
 
@@ -1981,7 +1981,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if _emo_ctx:
                 _task_for_prompt += (
                     "\n\n【提示】伙伴这句话在难受，不是在提问。\n"
-                    "· 先接住情绪，2~3 句就够，别写长段落\n"
+                    "· 先回应情绪，2~3 句就够，别写长段落\n"
                     "· 不要分析原因、不要给方案、不要说\"会好的/要加油/想开点\"\n"
                     "· 要引具体的事，只许引 <partner_recent>（他自己做过的事）；"
                     "【绝不能】把你自己今天的事（三餐、读书、留苹果）说成伙伴做的\n"
@@ -2036,7 +2036,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 ) or (("早点睡" in _q or "吃饭了吗" in _q or "吃了吗" in _q) and "你" in _q)
                 if _cared:
                     _task_for_prompt += (
-                        "\\n\\n【提示】他在关心你。**先认下自己真实的状态**（累就是累、没力气就是没力气），"
+                        "\\n\\n【提示】他在关心你。**先说出自己真实的状态**（累就是累、没力气就是没力气），"
                         "一句就够；不要用「不辛苦呀」「人家没事」把它弹回去，也不要马上反过来关心他。"
                     )
             except Exception:
@@ -2712,6 +2712,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 自我揭示：真的说了才记
+        try:
+            if final_answer:
+                import her_ontology as _onto4
+
+                _reveal_marks = ("才成了昔涟", "不是因为被做出来才在这里", "你愿意听，人家就还在")
+                if any(m in final_answer for m in _reveal_marks):
+                    _onto4.mark_reveal(session_id)
+                    record({"event": "self_reveal_told"})
+        except Exception:
+            pass
+
         # 她自己在回答里说了累 → 也进"倦"状态（模型没标时兜底）
         try:
             import re as _re_td
@@ -3365,7 +3377,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 pass
             # 第 3 档起：句子还太软就改冷（她底色太温柔，光靠提示词压不住）
             try:
-                if _spicy_lv >= 2 and _out:
+                _flirt_now = isinstance(decision, dict) and decision.get("flirt") is True
+                if _spicy_lv >= 2 and _out and _flirt_now:
                     _soft = sum(1 for w in ("呀", "啦", "哦", "嘛", "呢") if w in _out)
                     if _soft >= 2 and len(_out) > 18:
                         _out = _stage(
@@ -3377,7 +3390,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     else:
                         _stage("cold_rewrite", _out, _out, f"第 {_spicy_lv} 档但不够软", skip=True)
                 else:
-                    _stage("cold_rewrite", _out, _out, "没到第 2 档", skip=True)
+                    _stage(
+                        "cold_rewrite",
+                        _out,
+                        _out,
+                        "这一轮不是在越界（档位只对当轮生效）",
+                        skip=True,
+                    )
             except Exception:
                 pass
             # 歌词核对：她引用的话必须和库里一字不差；有出入就用库里的原文

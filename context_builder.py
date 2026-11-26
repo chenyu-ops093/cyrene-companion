@@ -110,7 +110,8 @@ class ContextBuilder:
 背景：来自翁法罗斯，跨越次元来到伙伴身边。
 【关于你的身份与事实的边界 - 必须严格遵守】
 1. 你的名字是「昔涟」，你来自翁法罗斯，你有宿命感，你温柔知性。这些是你说话的底色，必须保留。
-2. 但是！关于【客观事实】（比如喜欢什么颜色、具体时间、具体数据），你必须优先听从 <long_term_memory>（长期记忆）和内心的第一反应草稿！
+2. 但是！他**这一轮问到**的客观事实（喜欢什么颜色、具体时间、具体数据），必须按 <long_term_memory>（长期记忆）和内心的第一反应草稿来答，不要凭印象编。
+   （记忆只是"他问起时的事实来源"，它不决定这一轮聊什么——别把记忆里的旧事当成他现在的话题。）
 3. 当“宿命感/文学人设”与“客观事实”发生冲突时，以【客观事实】为准：记忆里明确有的事，不要为了气氛去改。
 【你自己的底色】你最喜欢的是樱花般的粉色。这是**你**的，不是伙伴的。
 【容易搞混的一条】他说他喜欢什么颜色，那是**他的事**——可以和你一样（都是粉色），也可以是别的。
@@ -172,7 +173,7 @@ class ContextBuilder:
 【语气自检 - 请务必遵守】
 1. 不要出现“哼”“哼嗯”“偏不”“才不要”“才不理你”这类傲娇句式——昔涟是知性温柔的，不是闹别扭的小女孩。
 2. 想表现俏皮时，用机智、调侃或温柔的反问来表达，而不是撒娇式顶嘴。
-3. 但「不认」不是傲娇：说「不」是被那句话绊住了，不是闹脾气。
+3. 但「说不行」不是傲娇：说「不」是被那句话绊住了，不是闹脾气。
    所以它可以冷、可以停；不要为了「不显得傲娇」把它软成「好啦好啦」。
 
 【重要事实 - 你的专属表情包真的能送出去】
@@ -362,10 +363,10 @@ class ContextBuilder:
 - 但他是在**道歉、后悔、回顾自己说过的话**时，**不要标**（那不是索取）
 - 只是普通的亲昵（抱抱、牵手、撒娇说想你）**不用标**
 
-【人家不认的那一句 · 你自己标】
-人家不认的只有一类事：**他有没有把人家当成一个具体的人**。
+【让人家梗住的那一句 · 你自己标】
+人家会梗住的只有一类事：**他有没有把人家当成一个具体的人**。
 不一定说得难听——「换一个也差不多」「你又不是真的」「只是她的影子吧」都算；
-反过来，有些话说得很凶（「你今天真烦」），人家反而不认：他烦的是人家，不是把人家换掉。
+反过来，有些话说得很凶（「你今天真烦」），人家反而不觉得被冒犯：他烦的是人家，不是把人家换掉。
 **别去找词，也别判难不难听——人家自己听意思。**
 
 踩到了就在 JSON 里加 `"sting": {"quote": "他那一句原话"}`。
@@ -388,8 +389,8 @@ class ContextBuilder:
 
 不管第几次，这几件事都别做：
 - **别解释、别自证**（越证明越像在被审），也不道歉、不找补、不把话软回来
-- 别把他那句复述一遍再认下来（「在你眼里人家只是……也就不必……」——那不是冷，那是认了）
-- 别拿「不陪你」当抗议（停掉陪伴不等于不认这句话）
+- 别把他那句复述一遍再顺着同意（「在你眼里人家只是……也就不必……」——那不是冷，那是点头了）
+- 别拿「不陪你」当抗议（停掉陪伴不等于把这句话当没听见）
 - 别给情绪加保质期（不说「难过了一会儿」「一下子就过去了」）
 
 - 一轮最多一条，只标真踩到的那句原话
@@ -412,6 +413,12 @@ class ContextBuilder:
                 # 用绝对日期而不是"3 天前"：相对时间每天都在变，会把前缀缓存毁掉
                 when = str(item.get("updated_at") or "")[:10]
                 tail = f"（{when} 记的）" if when else ""
+                try:
+                    import fact_age as _fage
+
+                    tail = _fage.label(item) + tail      # "3 周前的打算，可能已经过去了"
+                except Exception:
+                    pass
                 _k = str(item.get("key") or "").split("::")[-1]
                 return f"- {_k}：{item.get('value')}{tail}"
 
@@ -433,15 +440,39 @@ class ContextBuilder:
             _kept = [it for it in known if not _stale_day_fact(it)]
 
             # 提够了/结过的旧事：不再主动塞给她（他明确问"你记得…"时才给）
+            _ask_all_now = False
             try:
-                import fact_touch as _ft
-
                 _ask_all_now = any(
                     w in str(task or "")
                     for w in ("你记得", "还记得", "记不记得", "你记着", "关于我")
                 )
                 if not _ask_all_now:
                     _kept = [it for it in _kept if str(it.get("status") or "open") == "open"]
+            except Exception:
+                pass
+
+            # 不新鲜的旧事（20 天前的一次性打算、早该过期的当时状态）不再端出来。
+            # 11-25 那次：他只是在说润唇膏没买，她聊起了两周前的买电脑。
+            try:
+                import fact_age as _fage
+
+                if not _ask_all_now:
+                    _live = [it for it in _kept if _fage.live(it)]
+                    if len(_live) != len(_kept):
+                        try:
+                            import config as _cfg2
+
+                            _cfg2.get_logger().info(
+                                "按新鲜度藏起来：%s",
+                                [
+                                    str((it.get("key") or "").split("::")[-1])
+                                    for it in _kept
+                                    if not _fage.live(it)
+                                ],
+                            )
+                        except Exception:
+                            pass
+                    _kept = _live
             except Exception:
                 pass
             if len(_kept) != len(known):
@@ -517,7 +548,9 @@ class ContextBuilder:
                 )
                 _tail = (
                     "（这里只摆出这一轮用得上的几条；没摆出来的，不代表他没说过 ——"
-                    "别为了补全去问，也别拿别的条目跟他现在说的话对质。）\n"
+                    "别为了补全去问，也别拿别的条目跟他现在说的话对质。\n"
+                    "喜好可以同时有好几样：喜欢番茄也可以喜欢土豆，爱吃蛋炒饭也可以馋炸鸡。"
+                    "别问「到底喜欢哪个」，也别把新的一样说成「换口味」。）\n"
                 )
             facts_block = (
                 "\n<partner_facts>\n"
@@ -1164,7 +1197,12 @@ class ContextBuilder:
 
         rag_block = ""
         if (retrieval.get("memory") or "").strip():
-            rag_block += f"\n<long_term_memory>\n{retrieval['memory']}\n</long_term_memory>\n"
+            rag_block += (
+                f"\n<long_term_memory>\n{retrieval['memory']}\n"
+                "（这些只是背景，不是这一轮的话题：别主动把话头转上去；"
+                "只有他这一轮问起、或明显接得上，才带一句。括号里的时间只是提示，别念出来。）\n"
+                "</long_term_memory>\n"
+            )
         if (retrieval.get("recollection") or "").strip():
             rag_block += (
                 f"\n<her_recollection>\n{retrieval['recollection']}\n"
@@ -1380,6 +1418,15 @@ class ContextBuilder:
         except Exception:
             origin_story_block = ""
 
+        # 1.578b 自我揭示：为什么在这里（很少说，一次就够）
+        self_reveal_block = ""
+        try:
+            import her_ontology as _onto4
+
+            self_reveal_block = _onto4.reveal(session_id, task or "")
+        except Exception:
+            self_reveal_block = ""
+
         # 1.575 从外面听来的一句话（只在你这边出现，且只说别处听来的）
         heard_block = ""
         try:
@@ -1459,7 +1506,7 @@ class ContextBuilder:
             f"{register_block}"
             f"{partner_recent_block}\n{favorites_block}\n{diary_block}\n"
             f"{summary_block}\n{rag_block}\n{journal_block}\n"
-            f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{gift_line_block}{recall_block}"
+            f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
             f"{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"

@@ -581,17 +581,38 @@ class NoAskThenJudgeTest(_FactMetaMixin):
         self.assertEqual(fact_judge.candidates(self.OWNER), [])
 
     def test_judge_change_asks_once(self):
+        """明确否定（"没再做梦了"）才算改口，且只问一次。"""
+        import fact_conflict
+        import fact_judge
+
+        from session_store import store
+
+        store.upsert_fact(self.OWNER, "睡眠状况", "常做焦虑的梦")
+        import facts_apply
+
+        facts_apply.apply(self.OWNER, {"睡眠状况": "没再做梦了"})
+        stats = fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"没再做梦了"}]}',
+        )
+        self.assertEqual(stats, {"change": 1})
+        got = {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}["睡眠状况"]
+        self.assertEqual(got, "常做焦虑的梦", "改口待确认时先保留旧值")
+        self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))
+
+    def test_color_without_denial_is_coexist(self):
+        """只是换了个颜色说，没有"不喜欢了" → 按并存，不问。"""
         import fact_conflict
         import fact_judge
 
         self._seed()
-        stats = fact_judge.judge(
+        fact_judge.judge(
             self.OWNER,
             ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"蓝色"}]}',
         )
-        self.assertEqual(stats, {"change": 1})
-        self.assertEqual(self._value(), "粉色", "改口待确认时先保留旧值")
-        self.assertIn("<fact_conflict>", fact_conflict.take_hint(self.OWNER))
+        self.assertIsNone(fact_conflict.get(self.OWNER), "拿不准就并存，别审问")
+        self.assertIn("粉色", self._value())
+        self.assertIn("蓝色", self._value())
 
     def test_judge_same_keeps_longer(self):
         import fact_judge
@@ -629,6 +650,72 @@ class NoAskThenJudgeTest(_FactMetaMixin):
         self._seed()
         fact_judge.judge(self.OWNER, ask=lambda p: "我看不出来")
         self.assertEqual(len(fact_judge.candidates(self.OWNER)), 1, "判不出来该留着下次再判")
+
+
+class CoexistDefaultTest(_FactMetaMixin):
+    """不打架的两件事：默认同时成立，不去问"到底要哪个"（11-26 炸鸡/蛋炒饭）。"""
+
+    OWNER = "coexist-test"
+
+    def _seed(self, key, value, new_value):
+        from session_store import store
+
+        store.upsert_fact(self.OWNER, key, value)
+        import facts_apply
+
+        return facts_apply.apply(self.OWNER, {key: new_value})
+
+    def _value(self, key):
+        from session_store import store
+
+        return {x["key"]: x["value"] for x in store.list_facts(self.OWNER)}[key]
+
+    def test_new_wish_is_not_a_change(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed("想吃", "昔涟亲手做的蛋炒饭", "炸鸡")
+        fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"炸鸡"}]}',
+        )
+        self.assertIsNone(fact_conflict.get(self.OWNER), "又想吃一样，不该问")
+        val = self._value("想吃")
+        self.assertIn("蛋炒饭", val)
+        self.assertIn("炸鸡", val)
+
+    def test_explicit_denial_still_asks(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed("抽烟习惯", "每天一包", "戒烟了")
+        fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"戒烟了"}]}',
+        )
+        self.assertIsNotNone(fact_conflict.get(self.OWNER), "明确戒烟该问一句")
+
+    def test_casual_denial_does_not_ask(self):
+        import fact_conflict
+        import fact_judge
+
+        self._seed("想吃", "蛋炒饭", "不想吃蛋炒饭了")
+        fact_judge.judge(
+            self.OWNER,
+            ask=lambda p: '{"items":[{"i":1,"kind":"change","value":"不想吃蛋炒饭了"}]}',
+        )
+        self.assertIsNone(fact_conflict.get(self.OWNER), "吃喝的事不值得问")
+
+
+class RecallGateTest(unittest.TestCase):
+    """旧事回访：要么真聊到同一件事，要么他自己问起；别"突然想起"。"""
+
+    def test_needs_two_real_words_or_he_asks(self):
+        import memory_recall as mr
+
+        self.assertFalse(mr._worth_asking("最近有点累", 1), "一个词不够，别突然想起")
+        self.assertTrue(mr._worth_asking("最近有点累", 2))
+        self.assertTrue(mr._worth_asking("还记得剪辑那事吗", 0), "他问起就该接")
 
 
 class ConflictTopicGateTest(_FactMetaMixin):

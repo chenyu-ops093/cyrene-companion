@@ -32,7 +32,18 @@ COOLDOWN_H = 20
 EXCLUDE_KEYS = (
     "互动边界", "人生观", "关系", "称呼", "心意", "约定", "记住的话",
     "相处共识", "Philia", "编号", "翁法罗斯",
+    # 状态类不是"他说过的一件事"：11-25 那次回访挑出「睡眠状况：最近睡得挺好」当旧事，
+    # 这句话接到提示词里毫无意义
+    "睡眠", "梦境", "近期状况", "焦虑", "心情",
 )
+
+# 泛词：撞上了不算"聊到同一件事"
+_STOP = {
+    "今天", "明天", "昨天", "现在", "什么", "怎么", "可以", "我们", "你们",
+    "最近", "感觉", "觉得", "还是", "真的", "就是", "这个", "那个", "时候",
+    "一点", "有点", "好像", "但是", "因为", "所以", "如果", "已经", "可能",
+    "应该", "需要", "知道", "然后", "其实", "不过", "而且", "没有", "不是",
+}
 
 # "我在做什么" 的粗筛（够用就好）
 # 只抓"他正在做的事"，不抓愿望/请求；也不抓亲密玩笑
@@ -43,7 +54,6 @@ _PAT = re.compile(
 _ACTION = ("做", "弄", "写", "学", "练", "跑", "考", "上班", "加班", "面试",
            "搬", "装修", "看", "读", "修", "面", "实", "准", "备")
 _INTIMATE = ("性感", "美图", "涩", "亲", "抱", "摸", "胸", "腿", "图")
-_STOP = {"今天", "明天", "昨天", "现在", "什么", "怎么", "可以", "我们", "你们"}
 SKIP_CTX = ("难过", "累", "疼", "哭", "压力", "焦虑", "失败", "分手", "吵架")
 
 
@@ -111,6 +121,14 @@ def _fact_candidates(owner: str = "local") -> list[dict]:
             k = str(key).replace("local::", "")
             if any(x in k for x in EXCLUDE_KEYS):
                 continue
+            # 一次性打算（买电脑、装修…）不是"他说过的一件事"，而且过期最快
+            try:
+                import fact_age as _fage
+
+                if _fage.kind_of({"key": k, "value": value}) == "task":
+                    continue
+            except Exception:
+                pass
             text = f"{k}：{value}"
             out.append(
                 {
@@ -203,6 +221,21 @@ def _too_soon(d: dict) -> bool:
     return sum(1 for v in (d.get("done") or {}).values() if str(v)[:10] == date.today().isoformat()) >= 1
 
 
+ASK_WORDS = ("还记得", "你记得", "记不记得", "上次", "之前说", "那件事", "后来呢")
+
+
+def _worth_asking(task: str, overlap: int) -> bool:
+    """旧事值不值得提。overlap 是这一轮和他那件事的实词重合数。
+
+    以前是 1 个词就提，甚至 0 个词只要句子里有"最近"也提——
+    于是她隔三差五"突然想起"一件八竿子打不着的事，很突兀。
+    现在：要么真聊到了同一件事（≥2 个实词），要么是他自己问起。
+    """
+    if overlap >= 2:
+        return True
+    return any(w in task for w in ASK_WORDS)
+
+
 def pick(task: str, owner: str = "local", group: bool = False, emo: bool = False) -> dict | None:
     if not _enabled() or group or emo:
         return None
@@ -230,10 +263,8 @@ def pick(task: str, owner: str = "local", group: bool = False, emo: bool = False
         scored.append((ov, -c["days"], c))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     best_ov, _, best = scored[0]
-    if best_ov <= 0:
-        # 没有重叠时，只有"他主动说你的事"才提；否则不提
-        if not any(w in t for w in ("最近", "怎么样", "还好吗", "在忙什么", "过得")):
-            return None
+    if not _worth_asking(t, best_ov):
+        return None
     return best
 
 
@@ -242,8 +273,8 @@ def hint(item: dict) -> str:
     when = f"{days} 天前" if days else "前阵子"
     return (
         f"\n\n【提示】你想起他{when}说过一件事：「{item.get('text')}」。"
-        "如果这一轮接得上，就轻轻问一句进展（比如「那件事后来怎么样了？」）；"
-        "**带上时间感**，别翻旧账、别追问细节、别说教。接不上就当作没想起来。"
+        "**这一轮正好接得上，才顺口带一句**（带上时间感，别翻旧账、别追问细节、别说教）；"
+        "接不上就当没想起来，别提。"
     )
 
 

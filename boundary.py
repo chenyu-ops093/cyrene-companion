@@ -340,7 +340,9 @@ def level(owner: str = "local") -> int:
 
     第 1 次 0 · 第 2 次 1 · 第 3 次 2 · 第 4 次起 3
     """
-    n = int(_load_count(owner).get("n") or 0)
+    # 只看**最近两小时**的次数：原来用当天累计，于是上午聊过一句暧昧，
+    # 下午说"帮我想个名字"也会被当成第 3 档 → 整段被改冷成"人家不帮。"（11-26 那次）
+    n = int(recent(owner, 120))
     if n < 2:
         return 0
     if n >= 4:

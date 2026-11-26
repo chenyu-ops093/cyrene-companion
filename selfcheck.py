@@ -592,7 +592,10 @@ def _():
 def _():
     src = (Path(__file__).resolve().parent / "memory_rag.py").read_text(encoding="utf-8")
     assert "_lex_cap" in src, "第三道闸门又变回死代码了（dist <= 0.95 永远为假）"
-    assert "_lexical_overlap(query, doc_text) >= 1" in src, "词面重合那道判据丢了"
+    assert (
+        "_lexical_overlap(query, doc_text) >= _need" in src
+        or "_lexical_overlap(query, doc_text) >= 1" in src
+    ), "词面重合那道判据丢了"
 
 
 @check("video: 分段挑选/渲染（纯本地，不联网）")

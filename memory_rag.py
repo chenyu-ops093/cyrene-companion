@@ -127,9 +127,24 @@ _ENTITY_TERMS = (
     "不喜欢", "讨厌", "害怕", "最喜欢", "来古士", "铁墓", "翁法罗斯之心", "空白", "盗火行者", "永劫回归", "仪式剑", "两半", "收梢",
 )
 
+# 太常见的二字片段：撞上了不算"相关"（否则"最近"就能捞出一堆旧账）
+_LEX_STOP = frozenset(
+    {
+        "最近", "今天", "明天", "昨天", "现在", "感觉", "觉得", "还是", "什么",
+        "可以", "真的", "就是", "这个", "那个", "我们", "你们", "伙伴", "人家",
+        "时候", "一点", "有点", "好像", "但是", "因为", "所以", "如果", "已经",
+        "可能", "应该", "需要", "知道", "然后", "其实", "不过", "而且", "没有",
+        "还不", "不是", "一下", "这么", "那么", "怎么", "为什么", "时候",
+    }
+)
+
 
 def _lexical_overlap(query: str, doc: str) -> int:
-    """统计 query 与 doc 有多少个共同的"双字片段"（粗略的词重合度）。"""
+    """统计 query 与 doc 有多少个共同的"双字片段"（粗略的词重合度）。
+
+    泛词（最近/今天/感觉/什么…）不算：11-25 那次就是靠一个「最近」
+    把两周前的买电脑对话捞了出来，然后她顺着旧事聊电脑去了。
+    """
     import re
 
     def norm(s: str) -> str:
@@ -138,7 +153,7 @@ def _lexical_overlap(query: str, doc: str) -> int:
     q, d = norm(query), norm(doc)
     if len(q) < 2:
         return 0
-    qgrams = {q[i:i + 2] for i in range(len(q) - 1)}
+    qgrams = {q[i:i + 2] for i in range(len(q) - 1)} - _LEX_STOP
     dgrams = {d[i:i + 2] for i in range(len(d) - 1)}
     return len(qgrams & dgrams)
 
@@ -317,12 +332,17 @@ class MemoryRAG:
         gate: float | None = None,
         max_distance: float | None = None,
         strict: bool = True,
+        lexical_gate: bool = False,
     ) -> list[str]:
         """检索。gate/max_distance 是"别把不相关的记忆塞给她"的两道闸门。
 
         - gate：最好的一条距离都大于它 → 判定"这个话题没有相关记忆"，一条都不注入
         - max_distance：保留那些离问题足够近的（避免"凑数"的弱相关卡片混进来）
         距离越小越相关（chromadb 默认 L2）。
+
+        lexical_gate：聊天记忆专用——除了距离，还要求真有几个词重合。
+        人说话短，"最近钱不够"和"两星期前聊过买电脑"在向量空间里很近，
+        但主题完全不同；只靠距离会把旧事当成这一轮的话题（11-25 那次）。
         """
         if collection is None or not query:
             return []
@@ -366,19 +386,23 @@ class MemoryRAG:
             # 闲聊类问题既没有实体词、距离又远 → 一条都不收
             strong = []
             if not strict:
-                # 聊天记忆：只按距离截断（她本来就该记得你们说过的话）
-                strong = [
-                    (doc_text, dist)
-                    for doc_text, dist in pairs
-                    if max_distance is None or dist <= max_distance
-                ]
+                # 聊天记忆：按距离截断；开了 lexical_gate 时还要求真有几个词重合
+                for doc_text, dist in pairs:
+                    if max_distance is not None and dist > max_distance:
+                        continue
+                    if lexical_gate and dist > 0.95 and _lexical_overlap(query, doc_text) < 1:
+                        continue
+                    strong.append((doc_text, dist))
                 return [d for d, _ in strong]
 
             entities_in_query = [e for e in _ENTITY_TERMS if e in query]
+            # 聊天记忆的"足够近"门槛要更严：0.95 太宽，会把"最近在买东西"和
+            # "两周前的买电脑"放进来（实测 0.86）。真同一件事的对话通常在 0.6 上下。
+            _near = 0.75 if lexical_gate else 0.95
             for doc_text, dist in pairs:
                 if max_distance is not None and dist > max_distance:
                     continue
-                if dist <= 0.95:
+                if dist <= _near:
                     strong.append((doc_text, dist))
                     continue
                 if entities_in_query and any(e in doc_text for e in entities_in_query):
@@ -387,7 +411,8 @@ class MemoryRAG:
                 # 3) 表述不同但共享至少一个双字片段：距离放到 1.05
                 #    （capped 到调用方给的 max_distance，避免超过闸门）
                 _lex_cap = 1.05 if max_distance is None else min(1.05, float(max_distance))
-                if dist <= _lex_cap and _lexical_overlap(query, doc_text) >= 1:
+                _need = 2 if lexical_gate else 1
+                if dist <= _lex_cap and _lexical_overlap(query, doc_text) >= _need:
                     strong.append((doc_text, dist))
 
             if not strong:
@@ -468,17 +493,43 @@ class MemoryRAG:
             # STRICT_MEMORY：先严后松 —— 严的时候宁可不给，也别硬塞不相关的
             _q = _expand_query(query)
             memory_docs = self._query(
-                self.collection, _q, int(n_memory or 2), where=where, max_distance=1.05, strict=True
+                self.collection,
+                _q,
+                int(n_memory or 2),
+                where=where,
+                max_distance=1.05,
+                strict=True,
+                lexical_gate=True,
             )
             if not memory_docs:
                 # 严格档空手而归 → 放宽一次，只补 1 条，别塞满
                 memory_docs = self._query(
-                    self.collection, _q, 1, where=where, max_distance=1.25, strict=False
+                    self.collection,
+                    _q,
+                    1,
+                    where=where,
+                    max_distance=1.25,
+                    strict=False,
+                    lexical_gate=True,
                 )
         lore_query = (query or "").strip()
 
         if n_lore and n_lore > 0:
-            lore_docs = self._query(self.lore_collection, lore_query, n_lore, gate=None, max_distance=1.30)
+            # 设定卡是第三人称写的（"昔涟是笔名…"），问句却是第二人称（"你的真名是什么"）。
+            # 只差这一步，"你的真名"距离 1.09 捞不到，补上"昔涟"就到 0.67 直接命中。
+            _lq = lore_query
+            if not any(w in _lq for w in ("昔涟", "迷迷", "德谬歌", "爱莉")):
+                if any(w in _lq for w in ("你", "人家")):
+                    _lq = "昔涟 " + _lq
+            lore_docs = self._query(self.lore_collection, _lq, n_lore, gate=None, max_distance=1.30)
+            # 去重：同一段内容（或开头 20 字一样）只留一次，别让两张同源卡互相挤位置
+            _seen, _uniq = set(), []
+            for _d in lore_docs:
+                _k = "".join(str(_d).split())[:20]
+                if _k and _k not in _seen:
+                    _seen.add(_k)
+                    _uniq.append(_d)
+            lore_docs = _uniq
         if n_recollection and n_recollection > 0:
             try:
                 if self._count(self.recollection_collection) > 0:
