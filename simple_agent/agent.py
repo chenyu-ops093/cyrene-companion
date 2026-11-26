@@ -2178,6 +2178,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 同一个东西连着提（不止"书"和"茶"）→ 这轮换一个
+            try:
+                import prop_repeat as _pr2
+
+                _h2 = _pr2.hint(_hers2, str(final_answer or task or ""))
+                if _h2:
+                    _task_for_prompt += _h2
+            except Exception:
+                pass
+
             # 她自己最近说过什么：列出来，别重复（“对过去自己说的话的感知”）
             try:
                 _mine = []
