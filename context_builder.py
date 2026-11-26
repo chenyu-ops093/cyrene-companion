@@ -1032,6 +1032,29 @@ class ContextBuilder:
         except Exception:
             pass
 
+        # 说"想不起来"的那几轮别当记忆用 ——
+        # 存进去之后她会读到自己的否认，于是下次继续否认（自证循环）。
+        try:
+            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
+                _deny = ("想不起来", "不记得", "记不清", "没印象")
+                _rows: list[str] = []
+                _prev_user = ""
+                for _blk in str(retrieval.get("memory") or "").split("\n"):
+                    if not _blk.strip():
+                        continue
+                    _her = _blk.split("昔涟：")[-1] if "昔涟：" in _blk else ""
+                    if _her and any(w in _her for w in _deny):
+                        # 这一问一答整条作废：把上一行"伙伴：…"也去掉
+                        if _rows and _rows[-1] == _prev_user:
+                            _rows.pop()
+                        continue
+                    if "伙伴：" in _blk and "昔涟：" not in _blk:
+                        _prev_user = _blk      # 有的行前面带「（今天）」，不能用 startswith
+                    _rows.append(_blk)
+                retrieval["memory"] = "\n".join(_rows)
+        except Exception:
+            pass
+
         # 长期记忆里那两半都留着（她该看见自己说过什么，这是她的连续性），
         # 但明说"别原句搬回来"——"人家挑花束的时候…麦穗"就是照搬造成的。
         try:
@@ -1040,7 +1063,10 @@ class ContextBuilder:
                 if "昔涟：" in _mem and "别原句搬回来" not in _mem:
                     retrieval["memory"] = (
                         "（「昔涟：」后面是你以前说过的话——可以想起来，别原句搬回来；"
-                        "换个说法，或者干脆不提。）\n" + _mem
+                        "换个说法，或者干脆不提。）\n"
+                        "（他问「你还记不记得…」时：先在下面找最接近的那一件。"
+                        "找得到，就说你记得的版本（哪怕和他说的不完全一样）；"
+                        "确实一条都没有，才说想不起来。）\n" + _mem
                     )
         except Exception:
             pass
