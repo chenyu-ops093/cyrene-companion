@@ -1899,7 +1899,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             try:
                 if task and ("几点" in task or "现在时间" in task or "今天几号" in task or "星期几" in task):
                     _task_for_prompt += "\\n\\n【提示】时间类问题不能猜，请先调用 get_time。"
-                if task and ("天气" in task or "下雨" in task or "气温" in task):
+                # 天气："问天气"才强制查。原来只要句子里出现"天气"就要求调工具，
+                # 于是"最近天气好干，嘴唇都起皮了"这种抱怨也被当成问天气（11-25 那次）。
+                _ask_weather = bool(task) and (
+                    any(w in task for w in ("天气", "下雨", "气温", "多少度", "冷不冷", "热不热"))
+                    and (
+                        any(w in task for w in ("吗", "呢", "怎么样", "如何", "多少", "几度", "会不会", "？", "?"))
+                        or task.strip().endswith(("吗", "呢"))
+                    )
+                )
+                if _ask_weather:
                     _task_for_prompt += "\\n\\n【提示】天气不能猜，请先调用 get_weather。"
             except Exception:
                 pass
