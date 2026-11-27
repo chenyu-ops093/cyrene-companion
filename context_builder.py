@@ -689,6 +689,27 @@ class ContextBuilder:
             partner_recent_block = ""
 
 
+        # 1.50 指代锚：他上一句说的是什么，这一轮就别换个人/换个东西
+        anchor_block = ""
+        try:
+            _prev_user = ""
+            for _h in reversed(list(history or [])):
+                if isinstance(_h, dict) and _h.get("role") == "user":
+                    _prev_user = str(_h.get("content") or "").strip()
+                    break
+            _cur = str(task or "").strip()
+            _short = len(_cur) <= 24
+            _anaphora = any(w in _cur for w in ("这", "那", "它", "看", "找", "给", "要", "吗", "吧", "呢"))
+            if _prev_user and _short and _anaphora and _prev_user != _cur:
+                anchor_block = (
+                    "\n\n【锚点】他上一句说的是：「"
+                    + _prev_user[:40]
+                    + "」。这一轮里的「看 / 找 / 给 / 它 / 那个」指的就是它——"
+                    "别换成书、故事或别的东西。"
+                )
+        except Exception:
+            anchor_block = ""
+
         # 1.51 上一轮拒绝了什么：结论别翻转
         refuse_block = ""
         try:
@@ -1544,7 +1565,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{refuse_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，
