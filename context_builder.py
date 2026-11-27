@@ -852,6 +852,11 @@ class ContextBuilder:
 
             _shares = _cur.recent_shares(6)
             _total = len(_cur.items() or [])
+            _asked_share = any(
+                w in str(task or "")
+                for w in ("分享", "推荐", "那篇", "你说过", "发过", "链接", "看过的", "读过")
+            )
+            _shares = _shares if (_asked_share or str(session_id or "").startswith("qq_g")) else []
             if _shares and not _guest:
                 _lines = []
                 for _it in _shares:
@@ -1132,11 +1137,18 @@ class ContextBuilder:
                 _emo_now = bool(task) and any(w in task for w in _EW)
             except Exception:
                 _emo_now = False
-            _day = "" if _emo_now else _hd.render()
+            # 他没问"你在做什么" → 只留时间/饭点，不留今天吃了什么、读了什么
+            _asked_her_life = any(
+                w in str(task or "")
+                for w in ("你在做什么", "在干嘛", "做什么呢", "今天做什么", "忙什么", "吃了什么",
+                          "吃的什么", "午饭", "晚饭", "早饭", "最近怎么样", "今天怎么样", "累不累",
+                          "读", "书", "小说", "看什么", "札记", "笔记")
+            )
+            _day = "" if (_emo_now or not _asked_her_life) else _hd.render()
             try:
                 import her_life as _hl
 
-                _life = "" if _emo_now else _hl.render_life()
+                _life = "" if (_emo_now or not _asked_her_life) else _hl.render_life()
                 if _life:
                     _day = (_day + "\n" + _life) if _day else _life
             except Exception:
@@ -1171,10 +1183,14 @@ class ContextBuilder:
             her_day_block = ""
             _silent_record("context_builder.her_day", _exc)
 
-        # 最近几天读完的（让她能答"昨天读了什么"）
+        # 最近几天读完的（**他问起来**才给；不然每轮摆着，她就会拿书当话题）
         try:
             import her_day as _hd2
-            _recent = _hd2.recent_reads(5)
+            _asked_reading = any(
+                w in str(task or "")
+                for w in ("读", "书", "小说", "看什么", "札记", "笔记", "昨天", "前天", "前几天", "上次读")
+            )
+            _recent = _hd2.recent_reads(5) if _asked_reading else []
             if _recent:
                 her_day_block = her_day_block.replace(
                     "</her_day>",
