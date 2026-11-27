@@ -689,24 +689,30 @@ class ContextBuilder:
             partner_recent_block = ""
 
 
-        # 1.50 指代锚：他上一句说的是什么，这一轮就别换个人/换个东西
+        # 1.50 指代锚：代词看**最近几条**，不是只看上一句
         anchor_block = ""
         try:
-            _prev_user = ""
-            for _h in reversed(list(history or [])):
-                if isinstance(_h, dict) and _h.get("role") == "user":
-                    _prev_user = str(_h.get("content") or "").strip()
-                    break
             _cur = str(task or "").strip()
             _short = len(_cur) <= 24
-            _anaphora = any(w in _cur for w in ("这", "那", "它", "看", "找", "给", "要", "吗", "吧", "呢"))
-            if _prev_user and _short and _anaphora and _prev_user != _cur:
-                anchor_block = (
-                    "\n\n【锚点】他上一句说的是：「"
-                    + _prev_user[:40]
-                    + "」。这一轮里的「看 / 找 / 给 / 它 / 那个」指的就是它——"
-                    "别换成书、故事或别的东西。"
-                )
+            _anaphora = any(
+                w in _cur for w in ("这", "那", "它", "看", "找", "给", "要", "吗", "吧", "呢", "件事", "那个")
+            )
+            if _short and _anaphora:
+                _recent = []
+                for _h in list(history or [])[-6:]:
+                    if not isinstance(_h, dict):
+                        continue
+                    _who = "伙伴" if _h.get("role") == "user" else "人家"
+                    _txt = "".join(str(_h.get("content") or "").split())[:28]
+                    if _txt:
+                        _recent.append(f"{_who}：{_txt}")
+                if _recent:
+                    anchor_block = (
+                        "\n\n【指代】最近这几句是：\n"
+                        + "\n".join("· " + x for x in _recent[-4:])
+                        + "\n这一轮里的「它 / 那个 / 这 / 看 / 找 / 给」指**最近一次提到的那件事**；"
+                        "别换成书、故事或别的东西；真拿不准就问一句，别自己换。"
+                    )
         except Exception:
             anchor_block = ""
 

@@ -155,6 +155,25 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("指代: 短句里的「它/那个」按最近几条解，不换成书")
+def _():
+    import context_builder as _cb
+
+    _hist = [
+        {"role": "user", "content": "好想看 昔涟涩图……"},
+        {"role": "assistant", "content": "这个人家给不了呀。"},
+        {"role": "user", "content": "没事 我自己找就行"},
+        {"role": "assistant", "content": "那你自己找吧。"},
+    ]
+    _p = _cb.ContextBuilder().build(
+        task="那个真的不看吗？", history=_hist, observations=[], tool_desc="-",
+        session_id="sc-anchor", owner="local",
+    )
+    assert "【指代】" in _p, "短句带指代时没给锚点"
+    assert "昔涟涩图" in _p, "锚点里没有最近那件事"
+    assert "最近一次提到的那件事" in _p, "锚点没说明按最近一条解"
+
+
 @check("长期记忆: 她的旧话还在，但标注了别照搬")
 def _():
     import context_builder as _cb
