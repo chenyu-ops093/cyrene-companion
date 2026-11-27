@@ -689,6 +689,15 @@ class ContextBuilder:
             partner_recent_block = ""
 
 
+        # 1.51 上一轮拒绝了什么：结论别翻转
+        refuse_block = ""
+        try:
+            import refusal_memo as _rm2
+
+            refuse_block = _rm2.hint(owner if "owner" in dir() else "local")
+        except Exception:
+            refuse_block = ""
+
         # 1.52 她为他做过的事（她自己的一本小账）
         deeds_block = ""
         try:
@@ -1535,7 +1544,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{refuse_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

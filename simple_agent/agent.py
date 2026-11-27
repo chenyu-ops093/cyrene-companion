@@ -2656,6 +2656,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         record(
                             {"event": "boundary_count", "kind": "self_label", "n": _n_flirt}
                         )
+                        try:
+                            import refusal_memo as _rm1
+
+                            _rm1.record(owner or "local", task or "")
+                        except Exception:
+                            pass
                         if _bnd5.should_cutoff(owner or "local"):
                             final_answer = _bnd5.cutoff_line(owner or "local")
                             record({"event": "boundary_cutoff", "n": _n_flirt})
