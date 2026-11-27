@@ -155,6 +155,17 @@ def _():
         assert _it.add("自检用的承诺：认真学《昔涟》", owner="local", source="selfcheck") is None
 
 
+@check("口头禅: 「倒是你」出现一次就提醒")
+def _():
+    import inspect
+
+    from simple_agent import agent as _a
+
+    src = inspect.getsource(_a)
+    assert "倒是你" in src and "_hers4[-2:]" in src, "转折词闸门没看最近两条"
+    assert "一次就够" in src, "还是等第二次才提醒"
+
+
 @check("指代: 短句里的「它/那个」按最近几条解，不换成书")
 def _():
     import context_builder as _cb

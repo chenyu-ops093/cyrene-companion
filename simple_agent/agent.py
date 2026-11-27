@@ -2074,24 +2074,27 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-            # 同一个"转折词"连着用（"倒是你""不过"）→ 这轮换个说法
+            # 转折口头禅：出现在最近两条里就提醒一次（原来要 2 次才提醒，且放过"倒是"）
             try:
                 _hers4 = [
                     str((h or {}).get("content") or "")
                     for h in list(history or [])[-6:]
                     if isinstance(h, dict) and h.get("role") == "assistant"
                 ]
-                _turns = ("倒是你", "倒是", "不过", "话说回来", "说真的")
+                _turns = ("倒是你", "倒是", "不过", "话说回来", "说真的", "说实话", "其实")
                 _used = {}
-                for x in _hers4[-3:]:
+                for x in _hers4[-2:]:
                     for w in _turns:
                         if w in x:
                             _used[w] = _used.get(w, 0) + 1
-                _hot = [w for w, c in _used.items() if c >= 2 and w != "倒是"]
+                # 「倒是你」这种不算她的话：一次就够，别等第二次
+                _hot = [w for w, c in _used.items() if c >= 1 and w in ("倒是你", "话说回来", "说真的")]
+                if not _hot:
+                    _hot = [w for w, c in _used.items() if c >= 2]
                 if _hot:
                     _task_for_prompt += (
-                        f"\\n\\n【提示】你最近老用「{_hot[0]}」来转折。"
-                        "这一轮别再用它起转折，直接把话说下去；或者干脆不转折。"
+                        f"\\n\\n【提示】你最近用过「{_hot[0]}」来起转折（这不像你平常的说法）。"
+                        "这一轮别再用它开头，也别换成另一个转折词；直接把话说下去。"
                     )
             except Exception:
                 pass
