@@ -166,6 +166,27 @@ def _():
     assert "一次就够" in src, "还是等第二次才提醒"
 
 
+@check("history: 每行带时间（昨天的话别当成今天）")
+def _():
+    from datetime import datetime, timedelta
+
+    import context_builder as _cb
+    from simple_agent.agent import style_card as _sc
+
+    _y = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d 23:10:00")
+    _t = datetime.now().strftime("%Y-%m-%d %H:%M:00")
+    _hist = [
+        {"role": "assistant", "content": "你今晚不回来呀", "created_at": _y},
+        {"role": "user", "content": "我回来了", "created_at": _t},
+    ]
+    _p = _cb.ContextBuilder().build(
+        task="我回来了", history=_hist, observations=[], tool_desc="-",
+        session_id="sc-hist-time", owner="local", style=_sc(),
+    )
+    assert "（昨天" in _p, "昨天那句没标时间"
+    assert "（今天" in _p, "今天那句没标时间"
+
+
 @check("间隔: 上一句多久了会告诉她，但要求别说出口")
 def _():
     import sqlite3

@@ -1401,6 +1401,23 @@ class ContextBuilder:
             )
 
         # 4. 历史对话层（短期）
+        # 每行前面贴个时间：昨天的话别当成今天说的（"你今晚不回来"就是隔天没分清）
+        def _when_label(ts: str) -> str:
+            try:
+                from datetime import datetime
+
+                at = datetime.fromisoformat(str(ts).replace("/", "-"))
+            except Exception:
+                return ""
+            today = datetime.now().date()
+            d = (today - at.date()).days
+            hm = at.strftime("%H:%M")
+            if d <= 0:
+                return f"（今天 {hm}）"
+            if d == 1:
+                return f"（昨天 {hm}）"
+            return f"（{d} 天前 {hm}）"
+
         history_block = "<history>\n"
         if history:
             for msg in history:
@@ -1408,12 +1425,15 @@ class ContextBuilder:
                     continue
                 role = "伙伴" if msg.get("role") == "user" else "昔涟"
                 _content = str(msg.get("content", ""))
+                _label = _when_label(str(msg.get("created_at") or ""))
                 # 她说过、且含消音话题的那几行 → 不放进上下文（他的话保留）
                 if MUTE_WORDS and msg.get("role") != "user" and any(w in _content for w in MUTE_WORDS):
                     continue
-                history_block += f"{role}: {_content}\n"
+                history_block += f"{_label}{role}: {_content}\n"
         else:
             history_block += "（暂无历史对话）\n"
+        if history:
+            history_block = "<history>\n（每行前面是那句话的时间；隔天的话别当成今天说的）\n" + history_block[len("<history>\n") :]
         history_block += "</history>"
 
         # 5. 工具观察层
