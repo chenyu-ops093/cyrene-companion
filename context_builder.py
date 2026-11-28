@@ -689,6 +689,15 @@ class ContextBuilder:
             partner_recent_block = ""
 
 
+        # 1.49 隔了多久：只用来判断语境，不许说出口
+        gap_block = ""
+        try:
+            import timegap as _tg
+
+            gap_block = _tg.hint(session_id, str(task or ""))
+        except Exception:
+            gap_block = ""
+
         # 1.50 指代锚：代词看**最近几条**，不是只看上一句
         anchor_block = ""
         try:
@@ -1587,7 +1596,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{gap_block}{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

@@ -166,6 +166,41 @@ def _():
     assert "一次就够" in src, "还是等第二次才提醒"
 
 
+@check("间隔: 上一句多久了会告诉她，但要求别说出口")
+def _():
+    import sqlite3
+
+    import config
+    import timegap
+
+    assert timegap.phrase(30) == "刚才"
+    assert "小时" in timegap.phrase(5 * 3600)
+    assert "天" in timegap.phrase(3 * 86400)
+
+    # 造一个 5 小时前的会话，看提示词里有没有那块、有没有"别说出口"
+    import context_builder as _cb
+    from simple_agent.agent import style_card as _sc
+
+    _con = sqlite3.connect(str(config.SESSION_DB))
+    _con.execute("DELETE FROM messages WHERE session_id='sc-gap'")
+    _con.execute(
+        "INSERT INTO messages(session_id, role, content, created_at) VALUES(?,?,?,?)",
+        ("sc-gap", "user", "我先去忙了", "2020-01-01 10:00:00"),
+    )
+    _con.commit()
+    _con.close()
+    _pr = _cb.ContextBuilder().build(
+        task="我回来了", history=[], observations=[], tool_desc="-",
+        session_id="sc-gap", owner="local", style=_sc(),
+    )
+    assert "【间隔】" in _pr, "没有告诉她隔了多久"
+    assert "别把「隔了多久」说出口" in _pr, "没要求她别说出口"
+    _con = sqlite3.connect(str(config.SESSION_DB))
+    _con.execute("DELETE FROM messages WHERE session_id='sc-gap'")
+    _con.commit()
+    _con.close()
+
+
 @check("指代: 短句里的「它/那个」按最近几条解，不换成书")
 def _():
     import context_builder as _cb
