@@ -248,7 +248,8 @@ def render(n: int = 6) -> str:
     said = buckets["preference"] + buckets["wish"] + buckets["dislike"]
     if said:
         parts.append(
-            "【你自己说过的话 / 你的偏好】（你亲口说过的，可以自然提起；不用每轮都提）\n"
+            "【你自己说过的话 / 你的偏好】（你亲口说过的；他问起、或正好接到这个话题时再提，"
+            "**别自己当新话题往外倒**——「顺带说件小事」那种不要；不用每轮都提）\n"
             + "\n".join(f"- {x}" for x in said[:4])
         )
     if buckets["interest"]:
