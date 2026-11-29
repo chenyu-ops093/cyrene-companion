@@ -166,6 +166,18 @@ def _():
     assert "一次就够" in src, "还是等第二次才提醒"
 
 
+@check("去重: 话被删断时要补完，不能挂着破折号")
+def _():
+    from simple_agent import agent as _a
+
+    assert _a._cut_tail("人家倒想问一句——") is True
+    assert _a._cut_tail("人家倒想问一句") is False
+    assert _a._cut_tail("「跑题了") is True, "引号没合上也算断"
+    import inspect as _inspect
+
+    assert "question_dedup_finished" in _inspect.getsource(_a), "删断之后没有补完那一步"
+
+
 @check("history: 每行带时间（昨天的话别当成今天）")
 def _():
     from datetime import datetime, timedelta

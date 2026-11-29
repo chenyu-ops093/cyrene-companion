@@ -771,6 +771,50 @@ _TAIL_ASK = re.compile(
 )
 
 
+_CUT_TAILS = ("——", "—", "，", "、", "：", "；", "「", "“", "…", "~")
+
+
+def _cut_tail(text: str) -> bool:
+    """这句话是不是断在半截（破折号、逗号、引号没合上）。"""
+    s = str(text or "").rstrip()
+    if not s:
+        return False
+    if s.endswith(_CUT_TAILS):
+        return True
+    # 有引号没配对，也算没说完
+    return s.count("「") != s.count("」") or s.count("“") != s.count("”")
+
+
+def _finish_line(text: str) -> str:
+    """把断掉的一句补完整（只补尾巴，不重写、不提问）。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    try:
+        out = plain_completion(
+            "下面这段话被截断在半句上了。请补完整：只补后面的一两句，"
+            "保持原来的语气；**自称「人家」**，称对方「伙伴」；"
+            "不要把已经说过的重复一遍，也不要问刚才那个问题。"
+            "只输出补完后的整段，不要解释。\n原文：" + s[-160:],
+            temperature=0.4,
+            max_tokens=120,
+        ).strip()
+    except Exception:
+        return ""
+    out = out.strip("「」\"' ")
+    if not out:
+        return ""
+    # 模型有时会把原文重复一遍：只取新增的尾巴
+    if s[:12] and s[:12] in out:
+        i = out.rfind(s[-12:]) if s[-12:] else -1
+        if i >= 0:
+            out = out[i + len(s[-12:]) :].strip()
+    if not out:
+        return ""
+    joined = s + ("" if s.endswith(("，", "、", "：", "；", "—", "——")) else "") + out
+    return joined.strip()
+
+
 def trim_tail_question(text: str) -> str:
     """去掉尾巴上那种"纯粹为了发球"的问句。
 
@@ -2970,6 +3014,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     if _keep_len >= 15 and _keep_len >= _orig_len * 0.5:
                         record({"event": "question_deduped", "quote": _dropped[:40]})
                         final_answer = _new
+                        # 删掉那半句之后话可能断在半截（"人家倒想问一句——"）。
+                        # 这种不是"变短"，是"没说完"：补完整，别让句尾挂着破折号。
+                        try:
+                            if _cut_tail(final_answer):
+                                _fixed = _finish_line(final_answer)
+                                if _fixed and len(_fixed) <= len(final_answer) + 80:
+                                    final_answer = _fixed
+                                    record({"event": "question_dedup_finished"})
+                        except Exception:
+                            pass
                     else:
                         record(
                             {
