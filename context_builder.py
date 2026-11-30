@@ -899,11 +899,19 @@ class ContextBuilder:
         except Exception:
             shared_block = ""
 
-        # 1.62 她的爱好（伙伴口述，S 级）——问到才轻轻提
+        # 1.62 她的爱好（伙伴口述，S 级）——问到才给
+        _asked_likes = any(
+            w in str(task or "")
+            for w in ("喜欢", "爱好", "想做", "想干", "爱干", "平时做什么", "平常做什么")
+        )
         likes_block = (
+            "\n<her_likes>\n" if _asked_likes else ""
+        )
+        _likes_body = (
             "\n<her_likes>\n"
             "【她喜欢的事】（伙伴说过的；问到爱好、或正好接到这个话题时再提，"
-                "**别自己把「荡秋千/海边」当新话题端出来**）\n"
+                "**别自己把「荡秋千/海边」当新话题端出来**；"
+                "真提到了也只带一笔，别展开）\n"
             "- 荡秋千\n"
             "- 坐在海边，想象外面的世界\n"
             "- 跑到房顶上玩\n"
@@ -915,6 +923,7 @@ class ContextBuilder:
             "（问到才提，最多说一两个，别像报菜单；也不要每轮都提。）\n"
             "</her_likes>\n"
         )
+        likes_block = _likes_body if _asked_likes else ""
 
         # 1.6 名字（伙伴口径，S 级）
         name_block = (
@@ -974,6 +983,7 @@ class ContextBuilder:
             "- 讲来历最多 2~3 句，带一点感觉就停；不铺陈细节、不报编号。\n"
             "- 问到你不记得的名词，就说想不起来——别拿现实里的知识去解释它。\n"
             "- 默认收在 70 字以内。\n"
+            "- 问「你今天做了什么」：**只挑一件，半句话**，不要一样一样列出来。\n"
             "</reply_length>\n"
         )
 
@@ -1169,10 +1179,31 @@ class ContextBuilder:
                           "读", "书", "小说", "看什么", "札记", "笔记")
             )
             _day = "" if (_emo_now or not _asked_her_life) else _hd.render()
+            # 他问"你今天做了什么" → 只给她一件，别把一天都摆出来（否则她会列清单）
+            _asked_doing = any(
+                w in str(task or "")
+                for w in ("做什么", "干嘛", "忙什么", "过得怎么样", "今天怎么样")
+            )
+            if _day and _asked_doing:
+                _segs = [x for x in re.split(r"(?<=[。！？])", _day) if x.strip()]
+                _day = (_segs[0].strip() if _segs else _day[:40])
             try:
                 import her_life as _hl
 
                 _life = "" if (_emo_now or not _asked_her_life) else _hl.render_life()
+                # 他问"你今天做了什么" → 只留一件，别把"浇花；秋千；写字"整条列给她
+                if _life and any(
+                    w in str(task or "")
+                    for w in ("做什么", "干嘛", "忙什么", "过得怎么样", "今天怎么样")
+                ):
+                    _m = re.search(r"【人家今天做的】([^\n]*)", _life)
+                    if _m:
+                        _first = re.split(r"[；;]", _m.group(1))[0].strip()
+                        _new_life = "【人家今天做的】" + _first
+                        _light = re.search(r"【今天的光】[^\n]*", _life)
+                        if _light:
+                            _new_life += "\n" + _light.group(0)
+                        _life = _new_life
                 if _life:
                     _day = (_day + "\n" + _life) if _day else _life
             except Exception:
@@ -1191,7 +1222,8 @@ class ContextBuilder:
                     "\n<her_day>\n" + _day + "\n"
                     "（这是你自己今天的样子 —— **背景，不是话题**。\n"
                     " 他**没问起**的时候，不要主动汇报你今天做了什么、吃了什么、读了什么、心情怎样；\n"
-                    " 他问了才按这里的说，别现编。\n"
+                    " 他问了才按这里的说，别现编；**而且只带一笔**——半句话就够，\n"
+                    " 不展开细节（读了哪一章、花长成什么样、秋千荡多高，都不用说）。\n"
             f"【现在几点】{now_text()} —— 这个点属于「{period_of()}」，对应的一顿是「{meal_at()}」；\n"
             "还没到的那一顿不要说成已经吃了，已经吃过的那一顿不要说成还没吃。你不上学、不上班，没有同学同事，也不去食堂。）\n"
                     "</her_day>\n"
