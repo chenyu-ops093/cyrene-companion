@@ -2090,7 +2090,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 if _cared:
                     _task_for_prompt += (
                         "\\n\\n【提示】他在关心你。**先说出自己真实的状态**（累就是累、没力气就是没力气），"
-                        "一句就够；不要用「不辛苦呀」「人家没事」把它弹回去，也不要马上反过来关心他。"
+                        "一句就够；不要用「不辛苦呀」「人家没事」直接否掉，也不要马上反过来关心他。"
                     )
             except Exception:
                 pass

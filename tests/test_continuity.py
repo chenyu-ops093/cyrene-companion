@@ -97,5 +97,23 @@ class DullModeTest(unittest.TestCase):
         self.assertTrue("不要急着显得聪明" in p, "呆一点的正文没进提示词")
 
 
+class NarrationTest(unittest.TestCase):
+    """可以不接话：只给一句括号旁白。"""
+
+    def test_style_card_allows_narration(self):
+        text = (_ROOT / "style.md").read_text(encoding="utf-8")
+        self.assertIn("## 可以不接话", text)
+        self.assertIn("15 字以内", text)
+        # 三条安全边界必须在
+        self.assertIn("不连着两次", text)
+        self.assertIn("不许用这一招", text)
+        self.assertIn("不能代替该做的事", text)
+
+    def test_narration_reaches_prompt(self):
+        p = build("你好烦啊 闭嘴", [])
+        self.assertTrue("可以不接话" in p, "旁白选项没进提示词")
+        self.assertTrue("只给一句旁白" in p)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

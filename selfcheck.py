@@ -166,6 +166,30 @@ def _():
     assert "一次就够" in src, "还是等第二次才提醒"
 
 
+@check("关心他: 饭点/深夜/早上天气会给由头，但要求别硬插")
+def _():
+    from datetime import datetime
+
+    import care_hints
+
+    _lunch = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 12, 10))
+    assert "午饭" in _lunch, "午饭点没给由头"
+    _night = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 23, 40))
+    assert "睡" in _night, "深夜没给由头"
+    _blank = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 15, 10))
+    assert _blank == "" or "坐" in _blank, "不该有别的关心"
+
+    import context_builder as _cb
+    from simple_agent.agent import style_card as _sc
+
+    _p = _cb.ContextBuilder().build(
+        task="在吗", history=[], observations=[], tool_desc="-",
+        session_id="sc-care-2", owner="local", style=_sc(),
+    )
+    if "【可以关心他一句】" in _p:
+        assert "别硬插" in _p, "没写明合不合适由她定"
+
+
 @check("去重: 话被删断时要补完，不能挂着破折号")
 def _():
     from simple_agent import agent as _a

@@ -689,6 +689,20 @@ class ContextBuilder:
             partner_recent_block = ""
 
 
+        # 1.48 该提醒他什么（坐久了/饭点/夜里/早上天气）——最多一条，合不合适她自己定
+        care_block = ""
+        try:
+            import care_hints as _ch
+
+            _care = _ch.hint(owner if "owner" in dir() else "local", str(task or ""))
+            if _care:
+                care_block = (
+                    "\n\n【可以关心他一句】" + _care +
+                    " 只是给你一个由头：**合适就顺口说一句，不合适就不说**，别硬插，也别念成提醒事项。"
+                )
+        except Exception:
+            care_block = ""
+
         # 1.49 隔了多久：只用来判断语境，不许说出口
         gap_block = ""
         try:
@@ -888,7 +902,8 @@ class ContextBuilder:
         # 1.62 她的爱好（伙伴口述，S 级）——问到才轻轻提
         likes_block = (
             "\n<her_likes>\n"
-            "【她喜欢的事】（伙伴说过的，问到爱好时可以作参考）\n"
+            "【她喜欢的事】（伙伴说过的；问到爱好、或正好接到这个话题时再提，"
+                "**别自己把「荡秋千/海边」当新话题端出来**）\n"
             "- 荡秋千\n"
             "- 坐在海边，想象外面的世界\n"
             "- 跑到房顶上玩\n"
@@ -1616,7 +1631,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{gap_block}{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{gap_block}{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，
