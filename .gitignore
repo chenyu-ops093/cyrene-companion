@@ -88,3 +88,5 @@ _tmp_*.db
 backups/
 
 refusal_memo.json
+
+care_state.json
