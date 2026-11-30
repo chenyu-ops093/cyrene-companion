@@ -172,11 +172,14 @@ def _():
 
     import care_hints
 
-    _lunch = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 12, 10))
+    import random as _rnd
+
+    _who = f"sc-care-{_rnd.randint(1, 10**9)}"   # 每次换 owner，免得被上一次的额度挡住
+    _lunch = care_hints.hint(_who, "", now=datetime(2026, 11, 30, 12, 10))
     assert "午饭" in _lunch, "午饭点没给由头"
-    _night = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 23, 40))
+    _night = care_hints.hint(_who, "", now=datetime(2026, 11, 30, 23, 40))
     assert "睡" in _night, "深夜没给由头"
-    _blank = care_hints.hint("sc-care", "", now=datetime(2026, 11, 30, 15, 10))
+    _blank = care_hints.hint(_who, "", now=datetime(2026, 11, 30, 15, 10))
     assert _blank == "" or "坐" in _blank, "不该有别的关心"
 
     import context_builder as _cb
