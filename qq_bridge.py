@@ -247,24 +247,16 @@ def reply_for(
     rows = store.get_messages(sid, limit=12)
     history = [{"role": r.get("role"), "content": r.get("content")} for r in rows if r.get("content")]
 
-    # 图片：先读出图上的字（表情包基本都有字），当作他的话；没字就说清楚"是张图"，
-    # 别让她回"人家没听清"——那不是没听清，是我们没把图给她看。
+    # 图片：把"看见的东西"变成一句话（OCR + 形状；配了视觉模型就优先用它）
     _img_note = ""
     if image:
         try:
-            import image_ocr as _ocr
-            import image_prep as _prep
+            import see_image as _si
 
-            _urls = _prep.prepare(image)
-            _txt = (_ocr.ocr_many(_urls) or "").strip()
+            _img_note = _si.note(image)
         except Exception as _exc:
-            _txt = ""
-            _log.warning("QQ 读图失败：%s", _exc)
-        _clean = _txt.replace("\n", " ").strip()
-        if _clean and "没有文字" not in _clean:
-            _img_note = "（他发来一张图，图上的字是：「" + _clean[:120] + "」）"
-        else:
-            _img_note = "（他发来一张表情包/图片，上面没有字）"
+            _img_note = "（他发来一张图，没看清是什么——可以问他一句。）"
+            _log.warning("QQ 看图失败：%s", _exc)
 
     store.add_message(sid, "user", (text or "") + ((" " + _img_note) if _img_note else "") or "（图片）",
                       client_id=f"qq-{int(time.time())}")
