@@ -583,16 +583,18 @@ def _poll_once(conf: dict) -> None:
                 # 上下文用旁听记录（比最近 10 条 API 历史更长、更连续）
                 _heard = heard_lines(gid, 20)
                 _gctx = (
-                    "【群里刚才在聊】（这是群聊，你只看到最近这些，不知道全部前因）\n"
+                    "【群里刚才在聊】（这是群聊，你只看到最近这些，不知道全部前因。\n"
+                    " 每行前面是说话的人；**别把甲的话安到乙头上**，拿不准就问「刚才是谁说的」）\n"
                     + "\n".join(_heard)
                     if _heard
                     else _group_context(gh.get("data", {}).get("messages") or [], str(self_id))
                 )
                 _log.info("QQ 群（%s/%s，%s）：%s", gid, sender, "主人" if _owner == "local" else "访客", text[:40])
                 try:
+                    _who = str(_snd.get("card") or _snd.get("nickname") or sender)[:12]
                     answer = reply_for(
                         sender,
-                        text,
+                        f"【现在跟你说话的：{_who}】{text}",
                         None,
                         owner=_owner,
                         sid=_sid,
