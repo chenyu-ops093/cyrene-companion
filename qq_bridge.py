@@ -247,8 +247,30 @@ def reply_for(
     rows = store.get_messages(sid, limit=12)
     history = [{"role": r.get("role"), "content": r.get("content")} for r in rows if r.get("content")]
 
-    store.add_message(sid, "user", text or "（图片）", client_id=f"qq-{int(time.time())}")
+    # 图片：先读出图上的字（表情包基本都有字），当作他的话；没字就说清楚"是张图"，
+    # 别让她回"人家没听清"——那不是没听清，是我们没把图给她看。
+    _img_note = ""
+    if image:
+        try:
+            import image_ocr as _ocr
+            import image_prep as _prep
+
+            _urls = _prep.prepare(image)
+            _txt = (_ocr.ocr_many(_urls) or "").strip()
+        except Exception as _exc:
+            _txt = ""
+            _log.warning("QQ 读图失败：%s", _exc)
+        _clean = _txt.replace("\n", " ").strip()
+        if _clean and "没有文字" not in _clean:
+            _img_note = "（他发来一张图，图上的字是：「" + _clean[:120] + "」）"
+        else:
+            _img_note = "（他发来一张表情包/图片，上面没有字）"
+
+    store.add_message(sid, "user", (text or "") + ((" " + _img_note) if _img_note else "") or "（图片）",
+                      client_id=f"qq-{int(time.time())}")
     _task = text or "（我发了一张图片）"
+    if _img_note:
+        _task = _task + "\n" + _img_note
     try:
         from datetime import datetime as _dt2
 
@@ -258,7 +280,7 @@ def reply_for(
     if context:
         # 用固定标记隔开：她的"判定器"只看前面那句真正对她说的话
         _task = _task + "\n\n【群里最近的消息（只供参考，不要直接复述）】\n" + context
-    result = react(_task, history=history, session_id=sid, owner=owner, image=image)
+    result = react(_task, history=history, session_id=sid, owner=owner)
     stream = result.get("answer_stream")
     answer = ""
     try:
