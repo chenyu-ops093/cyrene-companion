@@ -495,9 +495,19 @@ def _seen_ids() -> set[str]:
 
 
 def _save_seen(ids: set[str]) -> None:
+    """存已读 id：按"数字大小"或"添加顺序"留最近的 400 条。
+
+    原来用 sorted(ids)[-400:]（字典序）——QQ 的消息 id 位数不一样，
+    10 位的 '1xxxxxxxxx' 会排到 9 位的 '9xxxxxxxx' 前面，于是**刚读过的新消息被挤掉**，
+    下一轮又当成新的回一遍（"只发一次，回了六遍"就是这么来的）。
+    """
     try:
+        def _key(x: str):
+            s = str(x)
+            return (0, int(s)) if s.isdigit() else (1, s)
+
         SEEN_FILE.write_text(
-            json.dumps({"ids": sorted(ids)[-400:]}, ensure_ascii=False), encoding="utf-8"
+            json.dumps({"ids": sorted(ids, key=_key)[-400:]}, ensure_ascii=False), encoding="utf-8"
         )
     except Exception:
         pass
