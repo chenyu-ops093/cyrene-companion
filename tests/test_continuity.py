@@ -104,6 +104,8 @@ class NarrationTest(unittest.TestCase):
         text = (_ROOT / "style.md").read_text(encoding="utf-8")
         self.assertIn("## 可以不接话", text)
         self.assertIn("15 字以内", text)
+        # 旁白是例外：正常说话不许出现括号
+        self.assertIn("正常说话不用括号", text)
         # 三条安全边界必须在
         self.assertIn("不连着两次", text)
         self.assertIn("不许用这一招", text)
@@ -112,7 +114,7 @@ class NarrationTest(unittest.TestCase):
     def test_narration_reaches_prompt(self):
         p = build("你好烦啊 闭嘴", [])
         self.assertTrue("可以不接话" in p, "旁白选项没进提示词")
-        self.assertTrue("只给一句旁白" in p)
+        self.assertTrue("正常说话不用括号" in p)
 
 
 if __name__ == "__main__":

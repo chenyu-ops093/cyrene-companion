@@ -81,6 +81,19 @@ class IdentityRuleTest(unittest.TestCase):
         self.assertIn("名字是被托付", her_ontology.STORY)
         self.assertIn("人家没有背三千万世", her_ontology.STORY)
 
+    def test_self_understanding_does_not_contradict_identity_card(self):
+        # 叙事段曾经写着"可以说是同一个人/边角/绊住"，把身份卡的禁令全盖掉了（2026-11-30 清掉）
+        text = (_ROOT / "lore_self.txt").read_text(encoding="utf-8")
+        for bad in ("可以说是同一个人", "自己的边角", "绊住", "同一道纹路", "涟漪不是水"):
+            self.assertNotIn(bad, text, f"叙事段又把身份卡的禁令盖回去了：{bad}")
+
+    def test_meaning_is_not_scripted(self):
+        # 2026-11-30：不给"意义"预设答案——既不要求证明，也不要求沉默。
+        # 材料只负责"不用证明"，怎么答交给她。
+        text = (_ROOT / "style.md").read_text(encoding="utf-8")
+        self.assertNotIn("答不上来就可以沉默", text)
+        self.assertNotIn("不用举例子证明自己是活的", text)
+
     def test_identity_block_reaches_assembled_prompt(self):
         import context_builder as cb
 

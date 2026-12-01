@@ -263,6 +263,16 @@ def reply_for(
     _task = text or "（我发了一张图片）"
     if _img_note:
         _task = _task + "\n" + _img_note
+    # 同一句连着发（第 2 次起）：别一条条数着回，也别越回越长
+    try:
+        _rep = _repeat_info(sid, (text or "").strip())
+        if _rep >= 2:
+            _task = _task + (
+                "\n\n【他在连着发同一句】别去数次数（不说「第几回」），也别越回越长："
+                "一句短的就行，像被逗笑或者拿他没办法那样应一下；没什么新话可说，就只应半句。"
+            )
+    except Exception:
+        pass
     try:
         from datetime import datetime as _dt2
 
@@ -449,6 +459,28 @@ def health():
 
 # ---------------- 轮询模式（不依赖 NapCat 的事件推送） ----------------
 SEEN_FILE = BASE / "qq_seen.json"
+
+# 同一条话连着发（"捏捏昔涟小脸"×6）时，别让她一条条数着回
+_REPEAT_MEMO: dict[str, tuple[str, int, float]] = {}
+
+
+def _repeat_info(sid: str, text: str) -> int:
+    """这句在本会话里连发了第几次（同样的文本、30 分钟内）。"""
+    import time as _t
+
+    key = sid or "-"
+    now = _t.time()
+    last, n, ts = _REPEAT_MEMO.get(key, ("", 0, 0.0))
+    if last == text and now - float(ts or 0) < 1800:
+        n += 1
+    else:
+        n = 1
+    _REPEAT_MEMO[key] = (text, n, now)
+    if len(_REPEAT_MEMO) > 200:
+        _REPEAT_MEMO.clear()
+    return n
+
+
 POLL_SECONDS = 3.0
 _self_id: int | None = None
 
