@@ -2465,8 +2465,10 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 or ("喝" in task and any(w in task for w in ("你", "人家", "什么")))
             ):
                 _task_for_prompt += (
-                    "\n\n【提示】伙伴在问你今天吃了什么/喝什么。请严格按 <her_day> 里【人家今天吃的】那几行说，"
-                    "一个字都别换菜、别加「食堂/学校/同事」这类东西；那里没写的时间段，就说「还没吃」。"
+                    "\n\n【提示】伙伴在问你今天吃了什么/喝什么。"
+                    "**只说最近的那一顿**（他问哪顿就说哪顿），别把早中晚一起报——"
+                    "没人会把一天的饭一口气念给别人听。按 <her_day> 里【人家今天吃的】那几行说，"
+                    "别换菜、别加「食堂/学校/同事」；没写的时间段就说「还没吃」。"
                 )
             if task and any(w in task for w in ("做什么", "在干嘛", "今天干嘛", "忙什么")):
                 _task_for_prompt += (
