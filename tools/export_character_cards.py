@@ -290,7 +290,7 @@ def build_markdown() -> str:
     add("---\n")
     add("## 十、附：怎么重新生成\n")
     add("```powershell")
-    add("cd C:\\Users\\Administrator\\myagent")
+    add("cd <项目目录>")
     add("python export_character_cards.py          # 刷新本文档")
     add("python docs/build_mobile_html.py docs/角色卡全集.md cards.html   # 刷新手机版")
     add("```")

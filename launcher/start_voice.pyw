@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-BASE_DIR = Path(r"C:\Users\Administrator\myagent")
+BASE_DIR = Path(__file__).resolve().parent.parent
 PORT = 9880
 TTS_PYTHON = Path(r"D:\XilianVoice\venv\Scripts\pythonw.exe")
 SERVER = BASE_DIR / "voice_server.py"

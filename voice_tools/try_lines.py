@@ -25,7 +25,7 @@ import torch  # noqa: E402
 from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config  # noqa: E402
 
 GSV_ROOT = Path(r"D:\XilianVoice\GPT-SoVITS")
-CALLER = Path(r"C:\Users\Administrator\myagent")
+CALLER = Path(__file__).resolve().parent.parent
 
 REF = CALLER / "voice_ref" / "ref_sweep" / "S1_睡不着数星星.wav"
 REF_TEXT = "睡不着的时候，我会数天上的星星"

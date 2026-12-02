@@ -1,0 +1,20 @@
+﻿{
+    "api":  "http://127.0.0.1:3000",
+    "token":  "",
+    "owner_uins":  [
+                       "\u003c你的QQ号\u003e"
+                   ],
+    "port":  8790,
+    "self_name":  "昔涟",
+    "enabled":  false,
+    "poll":  true,
+    "group_ids":  [
+                      "\u003c群号\u003e"
+                  ],
+    "group_at_only":  true,
+    "group_max_chars":  120,
+    "group_reply_by_name":  true,
+    "group_recognize_owner":  true,
+    "group_rate_per_min":  3,
+    "group_at_reply":  false
+}
