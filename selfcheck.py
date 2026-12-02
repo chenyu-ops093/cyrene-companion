@@ -1565,6 +1565,17 @@ def _():
 # ===================== 8. 页面渲染 =====================
 @check("app.py: Streamlit 页面渲染无异常（AppTest）")
 def _():
+    # 没有 key 的时候，app.py 会停在"填 key"那一页，顶部品牌栏当然没有——
+    # 这不是坏了，是还没配。标成 SKIP 更诚实（2026-12-02 别人第一次 clone 时踩到）。
+    try:
+        import config as _cfg
+
+        if not (_cfg.api_key() or ""):
+            raise SkipCheck("还没配 API Key，跳过整页渲染检查")
+    except SkipCheck:
+        raise
+    except Exception:
+        pass
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file(str(config.BASE_DIR / "app.py"), default_timeout=180)
@@ -1590,6 +1601,15 @@ def _():
 
 @check("多窗口: 另一处写入的消息能在页面读到")
 def _():
+    try:
+        import config as _cfg
+
+        if not (_cfg.api_key() or ""):
+            raise SkipCheck("还没配 API Key，跳过页面读取检查")
+    except SkipCheck:
+        raise
+    except Exception:
+        pass
     from streamlit.testing.v1 import AppTest
 
     saver = session_store.store  # 单例（临时库）
