@@ -2,7 +2,7 @@
 
 为什么要有它
     伙伴说 QQ 很容易掉，而且每次都要自己扫码。
-    现在：webui.json 里已写 autoLoginAccount=<机器人QQ号>（有凭据可免扫码），
+    现在：webui.json 里已写 autoLoginAccount=<账号>（有凭据可免扫码），
     再加一个看门狗定时检查，掉了就自动拉起来。
 
 行为
