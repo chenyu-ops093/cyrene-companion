@@ -3,7 +3,7 @@
 流程：分离人声 → RVC 推理换音色 → 混回伴奏 → 导出 mp3
 
 用法（拿到模型之后）：
-    python voice_tools/rvc_sing.py --song "C:\\path\\歌.mp3" --model "C:\\Users\\Administrator\\myagent\\voice_models\\G_xxx.pth"
+    python voice_tools/rvc_sing.py --song "<歌曲路径>" --model "<项目目录>\\voice_models\\G_xxx.pth"
 
 可选：
     --index   检索索引文件（提高相似度）
@@ -12,6 +12,8 @@
 """
 
 from __future__ import annotations
+
+import os
 
 import argparse
 import shutil
@@ -25,8 +27,15 @@ RVC = SVC_ROOT / "RVC"
 SVC_VENV = SVC_ROOT / "venv_svc" / "Scripts" / "python.exe"
 RVC_VENV = Path(r"D:\XilianVoice\venv\Scripts\python.exe")
 FFMPEG_DIR = Path(
-    r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages"
-    r"\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.2-full_build\bin"
+    os.path.join(
+        os.environ.get("LOCALAPPDATA", ""),
+        "Microsoft",
+        "WinGet",
+        "Packages",
+        "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe",
+        "ffmpeg-9.0.2-full_build",
+        "bin",
+    )
 )
 FFMPEG = FFMPEG_DIR / "ffmpeg.exe"
 
