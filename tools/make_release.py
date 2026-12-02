@@ -86,6 +86,63 @@ DENY_SUFFIX = (".pyc", ".pyo", ".bak", ".log", ".db", ".db-wal", ".db-shm", ".lo
 DENY_NAME_PARTS = ("backup_", ".env.bak", "bak-", "wiped", "recovered_", "trace.", ".jsonl")
 
 
+# ── 打包时的 json 脱敏 ──────────────────────────────────────
+# heavy_lines.json / her_wants.json 这类"她的话"里会带着 session id（含群号和你的 QQ 号），
+# 偶尔还有直接叫你名字的句子。发出去的包里不留这些。
+_MARKERS = ("chenyu", "<QQ号>", "<机器人QQ号>", "<群号>", "flask-b1dn")
+_DROP_KEYS = {"session", "session_id", "owner", "owner_uin", "uin", "qq"}
+
+
+def _dirty(value) -> bool:
+    if isinstance(value, str):
+        low = value.lower()
+        return any(m in low for m in _MARKERS)
+    if isinstance(value, dict):
+        return any(_dirty(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_dirty(v) for v in value)
+    return False
+
+
+def _clean(obj):
+    """先去掉 session/owner 这类键，再按"剩下的内容"判断这条要不要丢。
+
+    注意顺序：以前是先判断脏不脏、再删键——结果每条都带着 session id，
+    整份文件被判成脏，175 条全没了（2026-12-02 踩过）。
+    """
+    if isinstance(obj, dict):
+        kept = {}
+        for k, v in obj.items():
+            if str(k).lower() in _DROP_KEYS:
+                continue
+            cv = _clean(v)
+            if _dirty(cv):
+                continue
+            kept[k] = cv
+        return kept
+    if isinstance(obj, list):
+        out = []
+        for v in obj:
+            cv = _clean(v)
+            if _dirty(cv):
+                continue
+            out.append(cv)
+        return out
+    return obj
+
+
+def _sanitize_json(src: Path, dst: Path) -> bool:
+    import json
+
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except Exception:
+        return _copy(src, dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(_clean(data), ensure_ascii=False, indent=1), encoding="utf-8")
+    return True
+
+
 def _keep(path: Path, rel: Path) -> bool:
     if any(part in DENY_DIR_PARTS for part in rel.parts):
         return False
@@ -111,8 +168,15 @@ def build_dir() -> list[Path]:
     OUT.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
-    # 1) 明确列出的根文件
+    SANITIZE = {"heavy_lines.json", "heavy_variants.json", "her_wants.json",
+                "fortunes.json", "book_ask.json"}
+
+    # 1) 明确列出的根文件（她的话类 json 先脱敏）
     for name in ROOT_FILES:
+        if name in SANITIZE and (BASE / name).is_file():
+            if _sanitize_json(BASE / name, OUT / name):
+                written.append(OUT / name)
+            continue
         if _copy(BASE / name, OUT / name):
             written.append(OUT / name)
 
