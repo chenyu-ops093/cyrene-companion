@@ -55,6 +55,9 @@ EXCLUDE_DIRS = {
     "uploads", "letters to cyrene", "_avatar_work2", "assets_src",
     "static_api", "data", "books", ".streamlit", "_avatar_final", "api", "miniprogram", "test_sandbox_db", "voice_tools", "lore_inbox", "_acl_reports",
     "user_assets",
+    # 2026-12 新增：虚拟环境 / 备份 / 已清空的旧向量库 / 音乐缓存
+    ".venv-ragas", ".venv", "venv", "backups", "chroma_db.wiped",
+    "music_cache", "lyrics_cache", "video_cache", "cache",
     # 语音 / QQ 相关代码（最小版不需要）
     "launcher",
     # 2026-11 整理后新增的开发目录：一个都不该进最小版
@@ -66,6 +69,9 @@ EXCLUDE_FILES = {
     "ui_settings.json",
     "user_profile.json",
     "app_window.pid", "avatar_preview.jpg", ".dockerignore", ".gitignore",
+    # 2026-12 新增：用户资料图、手册 PDF、备份
+    "user.png", "昔涟项目全景手册.pdf", "昔涟使用说明书.pdf",
+    "lore_self.bak",
     # 语音服务
     "tts.py", "tts_local.py", "voice_server.py", "voice_profile.py", "asr_worker.py",
     # QQ
