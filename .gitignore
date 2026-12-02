@@ -97,3 +97,21 @@ ui_settings.json.bak
 static/user_assets/
 user_profile.json
 user_profile.json.bak
+# --- 私人 / 第三方，不进仓库 ---
+books/
+data/books/
+data/group_heard/
+data/shen_like.json
+backup_*.json
+facts_removed.json
+guest_gifts.json
+guest_gifts.json.bak
+her_days.json
+heavy_lines.json
+her_wants.json
+her_own_name.json
+promise_mentions.json
+book_ask.json
+reading_budget.json
+_avatar_work2/
+*.bak
