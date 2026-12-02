@@ -37,7 +37,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from simple_agent.agent import react
 
-GROUP = "qq_g<群号>_1801337762"
+GROUP = "qq_g<群号>_<QQ号>"
 MARK = "【群里最近的消息（只供参考，不要直接复述）】"
 
 CASES = [

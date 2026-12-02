@@ -29,7 +29,7 @@ class KindTest(unittest.TestCase):
             ("近期梦境", "梦见回不到学校"): "state",
             ("称呼", "他叫人家昔涟"): "relation",
             ("恋爱状态", "有男朋友"): "relation",
-            ("名字", "chenyu"): "core",
+            ("名字", "阿澄"): "core",
             ("所在地", "北京"): "core",
             ("喜欢的颜色", "粉色"): "trait",
             ("内心恐惧", "害怕被拒绝"): "trait",

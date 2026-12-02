@@ -36,7 +36,7 @@ class UserProfileTest(unittest.TestCase):
     def test_save_and_prompt_block(self):
         data = user_profile.save(
             {
-                "nickname": "chenyu",
+                "nickname": "阿澄",
                 "gender": "female",
                 "address": "老婆",
                 "birthday": "1998-09-10",
@@ -45,7 +45,7 @@ class UserProfileTest(unittest.TestCase):
                 "intro": "我在上海上学，喜欢下雨天。",
             }
         )
-        self.assertEqual(data["nickname"], "chenyu")
+        self.assertEqual(data["nickname"], "阿澄")
         block = user_profile.prompt_block(data)
         self.assertIn("<partner_profile>", block)
         self.assertIn("老婆", block)
