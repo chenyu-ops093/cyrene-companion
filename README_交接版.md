@@ -55,6 +55,9 @@
 5. 第一次会慢几分钟（下模型）。之后就是正常的聊天界面。  
    如果打开后她不知道自己的设定（不知道翁法罗斯、哀丽秘榭），说明设定库是空的：按第 4 节跑四条 seed 命令，再重启。
 
+> 第一次填完 Key 会**自动发一条极短的消息测试连接**；连不上会留在这一页提示，不会假装成功。  
+> 如果只是网络抖动，可以点「仍然启动」，进去后在「服务与 Key」里改 Base URL / 模型名再测。
+
 ### 不想装 Python？
 
 【按需改：这里写你提供的便携版 / 安装包下载方式；没有就删掉这一节。】
@@ -81,7 +84,9 @@
 | 对话、事实、日记、收藏、总结 | `sessions.db`（以及 `-wal` / `-shm`） |
 | 长期记忆（你说过的事、她的设定） | `chroma_db/` 文件夹 |
 | 她的日子 / 愿望 / 一些状态 | `her_days.json`、`her_wants.json`、`*_state.json` |
-| 你的 Key | `.env` |
+| 你的资料（称呼 / 生日 / 城市 / 时区 / 自我介绍） | `user_profile.json` |
+| 外观设置 / 自定义头像背景 | `ui_settings.json`、`static/user_assets/` |
+| 你的 Key | `.env`（模型 / 搜索 / 天气 / 语音；都在侧边栏「服务与 Key」里改） |
 | 日志 | `logs/` |
 
 **全部在你自己电脑上**。只有聊天内容会发给你配置的模型服务商，用来生成回答。
@@ -139,6 +144,9 @@
 | 想改什么 | 改哪里 |
 | --- | --- |
 | 说话方式、口癖、语气 | `style.md`（改完即生效，不用重启） |
+| 你的昵称 / 称呼 / 生日 / 城市 / 时区 / 自我介绍 | 侧边栏「我的资料」；存 `user_profile.json` |
+| 模型 / 联网搜索 / 天气 / 语音的 Key | 侧边栏「服务与 Key」；写在 `.env` |
+| 界面主题、头像、背景、字号 | 侧边栏「外观」；设置存 `ui_settings.json`，图片存 `static/user_assets/` |
 | 她的原则、底线 | `principles_core.txt` |
 | 她的来历、故事设定 | `lore_self.txt`、`lore_canon.md` |
 | 模型、Key、代理 | `.env` |
@@ -174,6 +182,8 @@
    - `chroma_db/` 里的记忆 collection（最省事：整个 `chroma_db/` 不带，让对方按第 4 节跑 seed；或者你留一个只有设定的）
    - `partner_life.json`、`her_days.json`
    - `heavy_lines.json`（带 session 的「重话」；要么不带，要么换成通用版）
+   - `ui_settings.json`、`static/user_assets/`（你的头像/背景；想让对方自己选就别带）
+   - `user_profile.json`（你的称呼/生日/城市/自我介绍；绝对别带）
    - `promise_*`、`memory_recall.json`、`refusal_memo.json`
    - 各种 `*_state.json`
    - `logs/`、`backups/`、`uploads/`

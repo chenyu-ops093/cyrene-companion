@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 
 import config
+from ui import settings as _ui_settings
 
 _IMG_CACHE: dict[str, str | None] = {}
 
@@ -339,27 +340,149 @@ def image_mime(path) -> str:
     return "image/png"
 
 
-def background_declarations() -> tuple[str, str]:
-    """返回 (A 段用的完整背景声明, B 段用的背景声明)；没有图就降级成粉色渐变。"""
-    path = find_background_file()
+def background_declarations(settings: dict | None = None) -> tuple[str, str]:
+    """返回 (A 段用的完整背景声明, B 段用的背景声明)。
+
+    优先级：用户上传的背景 > 樱粉主题的根目录 background.* > 主题渐变。
+    """
+    current = settings or _ui_settings.load()
+    theme = _ui_settings.THEMES.get(
+        str(current.get("theme") or "sakura"), _ui_settings.THEMES["sakura"]
+    )
+
+    custom = _ui_settings.asset_url(current.get("background") or "")
+    if custom:
+        try:
+            veil = max(0.0, min(0.8, float(current.get("bg_veil", 0.28))))
+        except (TypeError, ValueError):
+            veil = 0.28
+        veil_rgb = theme.get("veil", "255, 255, 255")
+        image_part = (
+            "background-image: linear-gradient("
+            f"rgba({veil_rgb}, {veil}), rgba({veil_rgb}, {veil})"
+            f"), url('{custom}');"
+        )
+        style_part = (
+            f"{image_part} background-size: cover; background-position: center; "
+            f"background-attachment: fixed;"
+        )
+        return style_part, image_part
+
+    path = find_background_file() if current.get("theme", "sakura") == "sakura" else None
     if path is not None:
         b64 = get_base64_image(path.name)
         if b64:
             mime = image_mime(path)
-            image_part = f"background-image: url('data:{mime};base64,{b64}');"
+            try:
+                veil = max(0.0, min(0.8, float(current.get("bg_veil", 0.28))))
+            except (TypeError, ValueError):
+                veil = 0.28
+            veil_rgb = theme.get("veil", "255, 240, 245")
+            image_part = (
+                f"background-image: linear-gradient(rgba({veil_rgb}, {veil}), "
+                f"rgba({veil_rgb}, {veil})), url('data:{mime};base64,{b64}');"
+            )
             style_part = (
                 f"{image_part} background-size: cover; background-position: center; "
                 f"background-attachment: fixed;"
             )
             return style_part, image_part
 
-    image_part = f"background: {DEFAULT_GRADIENT};"
-    style_part = image_part
-    return style_part, image_part
+    image_part = f"background: {theme['gradient']};"
+    return image_part, image_part
 
 
-def build_css() -> str:
-    style_part, image_part = background_declarations()
+def _theme_overrides(theme: dict, settings: dict) -> str:
+    """主题色覆盖：追加在基础样式之后，用更晚的 !important 盖掉硬编码的粉色。"""
+    try:
+        font_size = max(14.0, min(18.0, float(settings.get("font_size", 15.5))))
+    except (TypeError, ValueError):
+        font_size = 15.5
+    return f"""
+/* ================= 外观主题：{theme['label']} ================= */
+.stApp {{
+    background-color: transparent !important;
+    background-blend-mode: normal !important;
+}}
+.stApp p, .stApp li, .stApp label, .stApp h1, .stApp h2, .stApp h3,
+.stApp [data-testid="stMarkdownContainer"] {{
+    color: {theme['text']} !important;
+}}
+.stApp [data-testid="stCaptionContainer"] {{ color: {theme['muted']} !important; }}
+h1, h2 {{ color: {theme['strong']} !important; }}
+
+.stChatMessage {{
+    background-color: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+}}
+.stChatMessage p, .stChatMessage li {{
+    font-size: {font_size}px !important;
+    line-height: 1.7 !important;
+}}
+section[data-testid="stSidebar"] {{ background-color: {theme['sidebar']} !important; }}
+section[data-testid="stSidebar"] [data-testid="stExpander"] {{
+    background: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+}}
+section[data-testid="stSidebar"] [data-testid="stExpander"] summary {{
+    color: {theme['strong']} !important;
+}}
+[data-testid="stExpander"] {{
+    background-color: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+}}
+
+.app-topbar {{
+    background: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+}}
+.app-topbar .app-avatar {{ border-color: {theme['border']} !important; }}
+.app-topbar .app-name {{ color: {theme['strong']} !important; }}
+.app-topbar .app-sub {{ color: {theme['muted']} !important; }}
+.app-topbar .app-status {{
+    background: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+    color: {theme['muted']} !important;
+}}
+.app-topbar .app-dot {{ background: {theme['accent']} !important; }}
+.xilian-meta {{ color: {theme['accent']} !important; }}
+
+.stButton > button, [data-testid="stFormSubmitButton"] > button,
+.stDownloadButton > button {{
+    background: linear-gradient(135deg, {theme['accent']}, {theme['accent2']}) !important;
+    color: {theme['btn_text']} !important;
+}}
+[data-testid="stChatInputContainer"], [data-testid="stChatInput"] {{
+    background: {theme['input']} !important;
+    border-color: {theme['border']} !important;
+}}
+[data-testid="stChatInput"] textarea {{
+    background: {theme['input']} !important;
+    border-color: {theme['border']} !important;
+    color: {theme['text']} !important;
+    font-size: {font_size + 0.5}px !important;
+}}
+[data-testid="stChatInput"] textarea::placeholder {{ color: {theme['muted']} !important; }}
+[data-testid="stBottom"] {{
+    background: linear-gradient(to top, {theme['sidebar']}, transparent) !important;
+}}
+[data-testid="stFileUploaderDropzone"] {{
+    background: {theme['card']} !important;
+    border-color: {theme['border']} !important;
+}}
+.st-key-fab_diary button, .st-key-fab_back button {{
+    background: linear-gradient(135deg, {theme['accent']}, {theme['accent2']}) !important;
+}}
+::-webkit-scrollbar-thumb {{ background: {theme['accent']} !important; }}
+"""
+
+
+def build_css(settings: dict | None = None) -> str:
+    current = settings or _ui_settings.load()
+    theme = _ui_settings.THEMES.get(
+        str(current.get("theme") or "sakura"), _ui_settings.THEMES["sakura"]
+    )
+    style_part, image_part = background_declarations(current)
     css = CSS_TEMPLATE.replace("__BG_STYLE__", style_part).replace("__BG_IMAGE__", image_part)
     # 关掉实时毛玻璃：backdrop-filter 要显卡每帧重算，按音量键/弹窗重合成时会整页发糊甚至卡住
     css += """
@@ -379,4 +502,5 @@ def build_css() -> str:
   filter: none !important;
 }
 """
+    css += _theme_overrides(theme, current)
     return css

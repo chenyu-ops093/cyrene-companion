@@ -156,7 +156,10 @@ if _STALE:
 # ================= 界面小组件（已拆到 ui/）=================
 from ui.key_setup import _key_setup_panel  # noqa: E402  —— 门面，老代码照旧用这些名字
 from ui.sessions import _session_label, _switch_session, _resolve_session_id  # noqa: E402  —— 门面，老代码照旧用这些名字
-from ui.assets import _asset, LOGO, USER_AVATAR, AI_AVATAR  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui.assets import _asset, LOGO, USER_AVATAR, AI_AVATAR, avatar_for, topbar_avatar  # noqa: E402  —— 门面，老代码照旧用这些名字
+from ui import settings as ui_settings  # noqa: E402  —— 外观设置（主题/头像/背景）
+from ui import service_panel  # noqa: E402  —— 服务与 Key（模型/搜索/天气/语音）
+import user_profile  # noqa: E402  —— 用户资料（称呼/生日/城市/时区/自我介绍）
 from ui.pages import _goto, _render_diary_page, _render_timeline_page  # noqa: E402  —— 门面，老代码照旧用这些名字
 from ui.rerun_cache import cached as _cached, drop as _cache_drop  # noqa: E402  —— 贵的东西别每次重跑都算
 from ui.voice import _audio_mime, _play_voice_minimax, play_voice  # noqa: E402  —— 门面，老代码照旧用这些名字
@@ -295,11 +298,10 @@ session_id = _resolve_session_id()
 # 用自绘的一条栏代替 Streamlit 的大标题：更像"桌面应用"，而不是"网页文档"
 # 注意：侧边栏已经有她的大 logo（见上面 col2 那段），这里只放一个 40px 的小头像，不要重复加大图。
 try:
-    # 加一个版本戳：换了头像后浏览器不会一直吃旧缓存
-    # 页面里那个小头像用"立绘"（和 favicon 分开，换图标不会影响她）
-    _inapp = config.BASE_DIR / "static" / "avatar_inapp.png"
-    _avatar_ver = int(_inapp.stat().st_mtime) if _inapp.is_file() else 0
-    _avatar_url = f"/app/static/avatar_inapp.png?v={_avatar_ver}"
+    # 外观设置里换过头像就用新的；没换就还是默认立绘（带版本戳，换图不会吃旧缓存）
+    _avatar_url = topbar_avatar()
+    if not _avatar_url:
+        _avatar_url = "/app/static/avatar_inapp.png"
     st.markdown(
         f"""
         <div class="app-topbar">
@@ -466,6 +468,19 @@ def _reading_notes_snapshot() -> dict:
 # ================= 侧边栏 =================
 memory_scope = config.MEMORY_SCOPE_SHARED
 
+# 清空资料：在控件创建前清掉它们的 session_state（控件建好之后不能再改）
+if st.session_state.pop("_profile_reset_pending", False):
+    for _k in (
+        "profile_nickname",
+        "profile_gender",
+        "profile_address",
+        "profile_birthday",
+        "profile_city",
+        "profile_timezone",
+        "profile_intro",
+    ):
+        st.session_state.pop(_k, None)
+
 with st.sidebar:
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
@@ -545,6 +560,10 @@ with st.sidebar:
                     except Exception:
                         pass
                     st.rerun()
+
+    # ---------------- 服务与 Key（模型 / 联网 / 天气 / 语音） ----------------
+    with st.expander("服务与 Key", expanded=False):
+        service_panel.render()
 
         # ---------------- 心情花圃 ----------------
     st.markdown(
@@ -681,8 +700,18 @@ with st.sidebar:
             try:
                 import bookshelf as _bs
 
+                with st.spinner("看看 books/ 里有没有新书…"):
+                    _scan = _bs.scan_books()
+                if _scan.get("ingested"):
+                    _titles = "、".join(f"《{b.get('title')}》" for b in _scan["ingested"][:3])
+                    st.success(f"从 books/ 自动收下 {len(_scan['ingested'])} 本：{_titles}")
+                if _scan.get("errors"):
+                    _errs = "；".join(
+                        f"{e.get('file')}（{e.get('error')}）" for e in _scan["errors"][:2]
+                    )
+                    st.warning(f"有书没拆成：{_errs}")
                 _books = _bs.list_books()
-                st.caption("把书丢进 `books/` 目录，或在这里上传；她一章一章读，边读边写笔记")
+                st.caption("把书丢进 `books/` 目录，或在这里上传；打开这个面板会自动扫描并拆章。她一章一章读，边读边写笔记")
                 _cfg = _bs.auto_settings()
                 _auto = st.toggle(
                     "她每晚自动读一章",
@@ -1041,6 +1070,184 @@ with st.sidebar:
         '''<div style="display:flex;align-items:center;gap:8px;margin:10px 0 2px 2px;"><img src="/app/static/icons/wink.png" style="width:26px;height:26px;border-radius:8px;object-fit:cover;box-shadow:0 1px 4px rgba(255,140,170,.35);"></div>''',
         unsafe_allow_html=True,
     )
+    # ---------------- 我的资料（称呼 / 生日 / 城市 / 时区 / 自我介绍） ----------------
+    with st.expander("我的资料", expanded=False):
+        _pf = user_profile.load()
+        st.caption("这些只存在本机；她会用它们称呼你、判断城市和时间。")
+        with st.form("form_user_profile"):
+            _pf_nick = st.text_input(
+                "昵称", value=_pf["nickname"], placeholder="她可以叫你的名字", max_chars=20, key="profile_nickname"
+            )
+            _pf_gender = st.selectbox(
+                "性别",
+                list(user_profile.GENDERS),
+                index=list(user_profile.GENDERS).index(_pf["gender"]) if _pf["gender"] in user_profile.GENDERS else 0,
+                format_func=lambda key: user_profile.GENDERS[key],
+                key="profile_gender",
+            )
+            _pf_addr = st.text_input(
+                "称呼偏好",
+                value=_pf["address"],
+                help="她叫你什么；默认「伙伴」",
+                max_chars=12,
+                key="profile_address",
+            )
+            _pf_bd = st.text_input(
+                "生日（YYYY-MM-DD，可不填）",
+                value=_pf["birthday"],
+                placeholder="1998-09-10",
+                max_chars=10,
+                key="profile_birthday",
+            )
+            _pf_city = st.text_input(
+                "默认城市",
+                value=_pf["city"],
+                help="天气等需要城市的工具会优先用它",
+                max_chars=20,
+                key="profile_city",
+            )
+            _pf_tz_keys = [key for key, _ in user_profile.TIMEZONES]
+            if _pf["timezone"] not in _pf_tz_keys:
+                _pf_tz_keys = [_pf["timezone"]] + _pf_tz_keys
+            _pf_tz = st.selectbox(
+                "时区",
+                _pf_tz_keys,
+                index=_pf_tz_keys.index(_pf["timezone"]) if _pf["timezone"] in _pf_tz_keys else 0,
+                format_func=lambda key: user_profile.TIMEZONE_LABELS.get(key, key),
+                key="profile_timezone",
+            )
+            _pf_intro = st.text_area(
+                "自我介绍",
+                value=_pf["intro"],
+                max_chars=500,
+                height=90,
+                placeholder="比如：我在北京上学，平时喜欢……",
+                key="profile_intro",
+            )
+            _pf_save = st.form_submit_button("保存资料", **wide())
+
+        if _pf_save:
+            try:
+                user_profile.save(
+                    {
+                        "nickname": _pf_nick,
+                        "gender": _pf_gender,
+                        "address": _pf_addr,
+                        "birthday": _pf_bd,
+                        "city": _pf_city,
+                        "timezone": _pf_tz,
+                        "intro": _pf_intro,
+                    }
+                )
+                st.toast("资料已保存")
+                st.rerun()
+            except Exception as _exc:
+                st.error(f"保存失败：{_exc}")
+
+        if st.button("清空资料", key="profile_reset", **wide()):
+            try:
+                user_profile.reset()
+            except Exception as _exc:
+                st.error(f"清空失败：{_exc}")
+                st.stop()
+            st.session_state["_profile_reset_pending"] = True
+            st.toast("资料已清空")
+            st.rerun()
+
+    # ---------------- 外观（头像 / 背景 / 主题） ----------------
+    with st.expander("外观", expanded=False):
+        _ui = ui_settings.load()
+        st.caption("只改你看到的界面；图片存在本机，不会上传到别处。")
+        with st.form("form_ui_appearance", clear_on_submit=True):
+            _theme_keys = list(ui_settings.THEMES.keys())
+            _theme_now = _ui.get("theme", "sakura")
+            _theme = st.selectbox(
+                "界面主题",
+                _theme_keys,
+                index=_theme_keys.index(_theme_now) if _theme_now in _theme_keys else 0,
+                format_func=lambda key: ui_settings.THEMES[key]["label"],
+                key="ui_theme",
+            )
+            _ai_up = st.file_uploader(
+                "她的头像（方形最好，会自动缩到 256）",
+                type=["png", "jpg", "jpeg", "webp"],
+                key="ui_avatar_ai_upload",
+            )
+            _user_up = st.file_uploader(
+                "你的头像（方形最好）",
+                type=["png", "jpg", "jpeg", "webp"],
+                key="ui_avatar_user_upload",
+            )
+            _bg_up = st.file_uploader(
+                "聊天背景（横图，建议 16:9）",
+                type=["png", "jpg", "jpeg", "webp"],
+                key="ui_background_upload",
+            )
+            _veil = st.slider(
+                "背景遮罩（越大字越清楚）",
+                0.0,
+                0.8,
+                value=float(_ui.get("bg_veil", 0.28)),
+                step=0.05,
+                key="ui_bg_veil",
+            )
+            _font = st.slider(
+                "聊天字号",
+                14.0,
+                18.0,
+                value=float(_ui.get("font_size", 15.5)),
+                step=0.5,
+                key="ui_font_size",
+            )
+            _save_ui = st.form_submit_button("保存并应用", **wide())
+
+        if _save_ui:
+            try:
+                _patch = {
+                    "theme": _theme,
+                    "bg_veil": float(_veil),
+                    "font_size": float(_font),
+                }
+                if _ai_up is not None:
+                    _patch["avatar_ai"] = ui_settings.save_image("avatar_ai", _ai_up.getvalue())
+                if _user_up is not None:
+                    _patch["avatar_user"] = ui_settings.save_image("avatar_user", _user_up.getvalue())
+                if _bg_up is not None:
+                    _patch["background"] = ui_settings.save_image("background", _bg_up.getvalue())
+                ui_settings.save(_patch)
+                st.toast("外观已保存")
+                st.rerun()
+            except Exception as _exc:
+                st.error(f"保存失败：{_exc}")
+
+        _p1, _p2, _p3 = st.columns(3)
+        with _p1:
+            _ai_url = ui_settings.asset_url(_ui.get("avatar_ai") or "")
+            if _ai_url:
+                st.image(_ai_url, width=56)
+            else:
+                st.caption("她：默认")
+        with _p2:
+            _user_url = ui_settings.asset_url(_ui.get("avatar_user") or "")
+            if _user_url:
+                st.image(_user_url, width=56)
+            else:
+                st.caption("你：默认")
+        with _p3:
+            _bg_url = ui_settings.asset_url(_ui.get("background") or "")
+            if _bg_url:
+                st.image(_bg_url, width=56)
+            else:
+                st.caption("背景：默认")
+
+        if st.button("清除背景", key="ui_clear_bg", **wide()):
+            ui_settings.save({"background": ui_settings.clear_image("background")})
+            st.rerun()
+        if st.button("恢复默认外观", key="ui_reset", **wide()):
+            ui_settings.reset()
+            st.toast("已恢复默认外观")
+            st.rerun()
+
     with st.expander("设置与工具", expanded=False):
         st.toggle(
             "自动刷新（让她发来的消息自己出现）",
@@ -1271,7 +1478,7 @@ for message in messages:
     try:
         role = message.get("role")
         message_id = message.get("id")
-        avatar = USER_AVATAR if role == "user" else AI_AVATAR
+        avatar = avatar_for("user" if role == "user" else "ai")
         with st.chat_message(role, avatar=avatar):
             # 她/他发过的图片（桌面版识图功能存的）
             image_url = message.get("image_url")
@@ -1531,7 +1738,7 @@ if prompt:
     )
     store.auto_title(session_id, display_text)
 
-    with st.chat_message("user", avatar=USER_AVATAR):
+    with st.chat_message("user", avatar=avatar_for("user")):
         if image_url_for_history:
             try:
                 st.image(str(Path(config.UPLOAD_DIR) / Path(image_url_for_history).name), width=260)
@@ -1542,7 +1749,7 @@ if prompt:
     full_text = ""
     display_trace: list[dict] = []
 
-    with st.chat_message("assistant", avatar=AI_AVATAR):
+    with st.chat_message("assistant", avatar=avatar_for("ai")):
         try:
             # 占位符放在 spinner 外面：否则 spinner 收起前，界面不会逐块刷新
             _stream_ph = st.empty()

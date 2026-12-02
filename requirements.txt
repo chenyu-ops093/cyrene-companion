@@ -5,6 +5,7 @@ python-dotenv
 requests
 chromadb
 edge-tts
+tzdata
 
 # 后端 API（小程序 / H5 用）
 fastapi

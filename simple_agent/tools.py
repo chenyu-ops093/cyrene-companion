@@ -28,12 +28,24 @@ import config
 from .shared import _NO_WRITE, _OWNER_VAR
 
 def get_time():
-    # 获取 UTC 时间并强制加上 8 小时转为北京时间
-    utc_now = datetime.datetime.now(datetime.timezone.utc)
-    bj_time = utc_now + datetime.timedelta(hours=8)
+    # 按用户资料里的时区取时间；没填/认不出就退回北京时间。
+    tz_name = "Asia/Shanghai"
+    try:
+        import user_profile
+
+        tz_name = user_profile.timezone_name()
+    except Exception:
+        pass
+    try:
+        from zoneinfo import ZoneInfo
+
+        now = datetime.datetime.now(ZoneInfo(tz_name))
+    except Exception:
+        now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     return {
         "ok": True,
-        "time": bj_time.strftime("%Y-%m-%d %H:%M:%S"),
+        "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "timezone": tz_name,
     }
 
 
@@ -101,6 +113,14 @@ def calculator(expression: str):
 
 def get_weather(city: str):
     """查询指定城市的天气"""
+    city = str(city or "").strip()
+    if not city:
+        try:
+            import user_profile
+
+            city = user_profile.city()
+        except Exception:
+            city = "北京"
     api_key = os.getenv("QWEATHER_API_KEY")
     if not api_key:
         return {"ok": False, "error": "没有配置和风天气Key"}
@@ -741,7 +761,7 @@ def draw_fortune() -> dict:
 TOOLS = {
     "get_time": {
         "fn": get_time,
-        "desc": "获取当前时间。",
+        "desc": "获取当前时间（按用户资料里的时区）。",
         "args": {},
         "input_model": GetTimeInput,
     },

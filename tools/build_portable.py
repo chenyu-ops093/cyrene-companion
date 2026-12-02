@@ -54,6 +54,7 @@ EXCLUDE_DIRS = {
     "tts_local_cache", "voice_ref", "deploy", "dist", ".git", "__pycache__",
     "uploads", "letters to cyrene", "_avatar_work2", "assets_src",
     "static_api", "data", "books", ".streamlit", "_avatar_final", "api", "miniprogram", "test_sandbox_db", "voice_tools", "lore_inbox", "_acl_reports",
+    "user_assets",
     # 语音 / QQ 相关代码（最小版不需要）
     "launcher",
     # 2026-11 整理后新增的开发目录：一个都不该进最小版
@@ -62,6 +63,8 @@ EXCLUDE_DIRS = {
 
 EXCLUDE_FILES = {
     "群聊模式.md", "api_secret.key", "app.py.sidebar.bak", "build_free.py", "patch_key_ui.py", "检查环境.py.bak",
+    "ui_settings.json",
+    "user_profile.json",
     "app_window.pid", "avatar_preview.jpg", ".dockerignore", ".gitignore",
     # 语音服务
     "tts.py", "tts_local.py", "voice_server.py", "voice_profile.py", "asr_worker.py",

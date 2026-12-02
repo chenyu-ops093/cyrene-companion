@@ -38,6 +38,9 @@ MUST = [
     "sessions.db-shm",
     "chroma_db",
     ".env",
+    "ui_settings.json",
+    "user_profile.json",
+    "static/user_assets",
 ]
 
 # 她的"日子"：都是根目录下的 json（报告类不算，但体积很小，一并带走也无妨）

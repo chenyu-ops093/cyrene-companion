@@ -20,6 +20,7 @@ if str(_p) not in _sys.path:
 del _sys, _pathlib, _p
 
 import config
+from ui import settings as _ui_settings
 
 
 def _asset(name: str) -> str | None:
@@ -47,3 +48,35 @@ USER_AVATAR = _static("avatar_user.png") or _asset("user.png") or "🧑"
 
 
 AI_AVATAR = _static("avatar_ai.png") or _asset("xilian_avatar.png") or _asset("xilian.png") or "🌸"
+
+
+def _custom_avatar(role: str) -> str:
+    """用户在「外观」里换过的头像；没换过返回空串。"""
+    try:
+        saved = _ui_settings.load()
+        key = "avatar_ai" if str(role) in ("ai", "assistant") else "avatar_user"
+        return _ui_settings.asset_url(saved.get(key) or "")
+    except Exception:
+        return ""
+
+
+def avatar_for(role: str) -> str:
+    """聊天消息用的头像：优先用户自定义，其次默认图，最后 emoji。"""
+    custom = _custom_avatar(role)
+    if custom:
+        return custom
+    return AI_AVATAR if str(role) in ("ai", "assistant") else USER_AVATAR
+
+
+def topbar_avatar() -> str:
+    """顶部品牌栏的头像必须是 URL（不能是 emoji），没有就退回默认立绘。"""
+    custom = _custom_avatar("ai")
+    if custom:
+        return custom
+    try:
+        path = config.BASE_DIR / "static" / "avatar_inapp.png"
+        if path.is_file():
+            return f"/app/static/avatar_inapp.png?v={int(path.stat().st_mtime)}"
+    except Exception:
+        pass
+    return _static("avatar_ai.png") or ""

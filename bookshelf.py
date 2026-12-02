@@ -1,11 +1,12 @@
 """她会读书：全书分章、每次读一章、写笔记、记住进度。
 
 目录
-    books/            你放书的地方（txt / md / pdf / docx）
+    books/            你放书的地方（txt / md / pdf / docx / epub）
     data/books/<id>/  解析后的章节正文（ch001.txt…）+ meta.json
 
 对外
     ingest(path)                    解析一本书 → 分章
+    scan_books()                    扫描 books/，新书自动拆章入库
     list_books()                    书单（含进度）
     read_chapter(book_id, idx=None) 读一章并写笔记（返回结果）
     recent_notes(n=8)               最近读的笔记
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json_store
 
 import json
+import os
 import re
 import time
 from datetime import date
@@ -29,6 +31,12 @@ INDEX_FILE = BASE / "books_index.json"
 NOTES_COLLECTION = "xilian_book_notes"
 CHAPTER_TARGET = 7000      # 每章大约多少字
 MAX_CHAPTER_CHARS = 9000   # 单章交给模型的上限
+SUPPORTED_BOOK_EXTS = {".txt", ".md", ".pdf", ".docx", ".epub"}
+
+# 自动扫描：同一进程里 5 秒内不重复扫目录；拆失败的文件记住大小，避免每次重跑都重试
+_SCAN_CACHE = {"at": 0.0, "result": None}
+_SCAN_TTL = 5.0
+_SCAN_FAILED: dict[str, int] = {}
 
 _CHAPTER_PAT = re.compile(
     r"(?m)^[ \t]*(第[一二三四五六七八九十百千零〇\d]{1,6}[章回节篇]|Chapter\s+\d+|CHAPTER\s+\d+|卷[一二三四五六七八九十]+)[^\n]{0,30}$"
@@ -222,6 +230,10 @@ def _split_by_titles(text: str) -> list[tuple[str, str]]:
     return parts
 
 
+def _book_id(path: Path) -> str:
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "_", Path(path).stem)[:40] or f"book_{int(time.time())}"
+
+
 def ingest(path: str | Path) -> dict:
     """解析一本书并分章落盘。"""
     p = Path(path)
@@ -239,7 +251,7 @@ def ingest(path: str | Path) -> dict:
     if len(text) < 500:
         return {"ok": False, "error": f"抽出来的字太少（{len(text)} 字），可能是扫描版"}
 
-    book_id = re.sub(r"[^\w\u4e00-\u9fff]+", "_", p.stem)[:40] or f"book_{int(time.time())}"
+    book_id = _book_id(p)
     book_dir = _library_dir() / book_id
     if book_dir.exists():
         import shutil
@@ -248,10 +260,19 @@ def ingest(path: str | Path) -> dict:
     book_dir.mkdir(parents=True, exist_ok=True)
 
     chapters = split_chapters(text)
+    try:
+        stat = p.stat()
+        source_size = stat.st_size
+        source_mtime = stat.st_mtime
+    except OSError:
+        source_size = 0
+        source_mtime = 0
     meta = {
         "id": book_id,
         "title": _clean_title(parsed.get("name") or p.stem),
-        "source": str(p),
+        "source": str(p.resolve()),
+        "source_size": source_size,
+        "source_mtime": source_mtime,
         "chars": len(text),
         "created": time.strftime("%Y-%m-%d %H:%M"),
         "chapters": [],
@@ -267,6 +288,74 @@ def ingest(path: str | Path) -> dict:
     data["books"][book_id] = meta
     _save_index(data)
     return {"ok": True, "book": meta}
+
+
+def scan_books(force: bool = False) -> dict:
+    """扫描 books/：新文件自动拆章入库；已经在书单里的跳过。
+
+    返回 {"ingested": [...], "errors": [...], "skipped": n}。
+    拆失败的文件按“路径 + 大小”记住，避免每次页面重跑都重试。
+    """
+    now = time.time()
+    if (
+        not force
+        and _SCAN_CACHE["result"] is not None
+        and now - float(_SCAN_CACHE["at"] or 0) < _SCAN_TTL
+    ):
+        return dict(_SCAN_CACHE["result"])
+
+    BOOKS_DIR.mkdir(parents=True, exist_ok=True)
+    data = _load_index()
+    books = data.get("books") or {}
+    known_ids = set(books)
+    known_sources = set()
+    for meta in books.values():
+        src = str(meta.get("source") or "")
+        if src:
+            known_sources.add(os.path.normcase(str(Path(src).resolve())))
+
+    try:
+        files = sorted(
+            p
+            for p in BOOKS_DIR.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in SUPPORTED_BOOK_EXTS
+            and not p.name.startswith((".", "~$"))
+        )
+    except OSError:
+        files = []
+
+    ingested: list[dict] = []
+    errors: list[dict] = []
+    skipped = 0
+    for p in files:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        key = os.path.normcase(str(p.resolve()))
+        book_id = _book_id(p)
+        if key in known_sources or book_id in known_ids:
+            skipped += 1
+            continue
+        if _SCAN_FAILED.get(key) == size:
+            skipped += 1
+            continue
+
+        result = ingest(p)
+        if result.get("ok"):
+            ingested.append(result["book"])
+            known_ids.add(book_id)
+            known_sources.add(key)
+            _SCAN_FAILED.pop(key, None)
+        else:
+            errors.append({"file": p.name, "error": result.get("error") or "解析失败"})
+            _SCAN_FAILED[key] = size
+
+    result = {"ingested": ingested, "errors": errors, "skipped": skipped}
+    _SCAN_CACHE["at"] = now
+    _SCAN_CACHE["result"] = result
+    return dict(result)
 
 
 def list_books() -> list[dict]:

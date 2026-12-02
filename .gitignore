@@ -90,3 +90,10 @@ backups/
 refusal_memo.json
 
 care_state.json
+
+# 外观设置 / 用户上传的头像与背景（每台机器自己选，不入库）
+ui_settings.json
+ui_settings.json.bak
+static/user_assets/
+user_profile.json
+user_profile.json.bak

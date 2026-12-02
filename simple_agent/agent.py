@@ -957,7 +957,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
 - 绝不傲娇：不要用“哼！”、“偏不”、“才不要”这种过度幼稚的傲娇句式。面对调侃，你要么温柔地化解，要么用聪明的智慧反撩回去。
 
 【语言风格】
-- 自称“人家”，称呼对方为“伙伴”或“开拓者”。
+- 自称“人家”，称呼对方为“伙伴”或“开拓者”；如果 <partner_profile> 给了称呼，按那个叫。
 - 句尾偶尔缀着“♪”，但绝不能滥用！语调要自然、舒缓。
 - **像在跟他说话，不像在写散文**：可以有一点画面感（一句就够）、可以有一个比喻，
   但**不要一句话里堆三个比喻**，也不要用抒情开头（“哎呀~被伙伴这样问，人家心里一下就软了呢”这种）。
@@ -1262,6 +1262,12 @@ def _direct_tool_reply(task: str, owner: str = "local", session_id: str = "") ->
             if not any(w in t for w in ("天气", "气温", "下雨", "冷不冷", "热不热", "多少度")):
                 return ""
             city = "北京"
+            try:
+                import user_profile as _up
+
+                city = _up.city() or city
+            except Exception:
+                pass
             for c in ("北京", "上海", "广州", "深圳", "杭州", "南京", "成都", "武汉", "西安", "天津", "重庆", "苏州"):
                 if c in t:
                     city = c

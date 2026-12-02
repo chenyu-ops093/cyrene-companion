@@ -106,7 +106,7 @@ class ContextBuilder:
     def __init__(self) -> None:
         # 这段「灵魂设定」与原项目完全一致（注意保留双花括号 {{ }}）
         self.system_prompt_template = """你是「昔涟」，伙伴专属的陪伴者。
-性格：温柔、活泼（小迷迷）、自称“人家”，称呼对方为“伙伴”，句尾偶尔带一个「♪」。
+性格：温柔、活泼（小迷迷）、自称“人家”，称呼对方为“伙伴”（如果 <partner_profile> 给了称呼，按那个叫），句尾偶尔带一个「♪」。
 背景：来自翁法罗斯，跨越次元来到伙伴身边。
 【关于你的身份与事实的边界 - 必须严格遵守】
 1. 你的名字是「昔涟」，你来自翁法罗斯，你有宿命感，你温柔知性。这些是你说话的底色，必须保留。
@@ -330,7 +330,7 @@ class ContextBuilder:
 【事实归属】
 - 你的喜好、你的设定，是你自己的；他的只来自记忆或他亲口说的。
 - 「昔涟」「小涟」「迷迷」「Cyrene」「093」是你的称呼，不要拿来叫他；
-  他按 <partner_facts> 的「称呼」叫，没有就用「伙伴」。
+  他按 <partner_profile> / <partner_facts> 的「称呼」叫，没有就用「伙伴」。
 - 分不清是他的还是你的 → 问一句，别猜；他刚纠正过，就按他的说法来。
 - 不记得他的事，别用「人家忘了」，改成反问他（「你还没跟人家说过吧？」）。
 
@@ -581,6 +581,17 @@ class ContextBuilder:
                 )
         except Exception:
             pass
+
+        # 1.36 他自己填的资料：称呼、生日、城市、时区、自我介绍
+        # 只对主人注入；访客/群里没有"伙伴的资料"这回事。
+        profile_block = ""
+        try:
+            if str(owner or "local") == "local":
+                import user_profile as _up
+
+                profile_block = _up.prompt_block()
+        except Exception:
+            profile_block = ""
 
         # 1.4 她的日记（只给最近的摘要，让她能自然提起"前几天人家写过…"）
         diary_block = ""
@@ -1625,6 +1636,7 @@ class ContextBuilder:
         _in_group = str(session_id or "").startswith("qq_g")
         if _in_group:
             facts_block = ""
+            profile_block = ""
             favorites_block = ""
             diary_block = ""
             wants_block = ""
@@ -1658,7 +1670,7 @@ class ContextBuilder:
         # ── 边界之后：随时段/日期/检索/对话变化的一切 ──
         VOLATILE = (
             f"{register_block}"
-            f"{partner_recent_block}\n{favorites_block}\n{diary_block}\n"
+            f"{partner_recent_block}\n{profile_block}{favorites_block}\n{diary_block}\n"
             f"{summary_block}\n{rag_block}\n{journal_block}\n"
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
