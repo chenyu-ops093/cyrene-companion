@@ -139,6 +139,8 @@ def _sanitize_json(src: Path, dst: Path) -> bool:
         data = json.loads(src.read_text(encoding="utf-8"))
     except Exception:
         return _copy(src, dst)
+    if src.name == "fortunes.json" and isinstance(data, dict):
+        data["blessings"] = []   # 伙伴自己写的祝福，不带出去
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(json.dumps(_clean(data), ensure_ascii=False, indent=1), encoding="utf-8")
     return True
@@ -174,8 +176,27 @@ def build_dir() -> list[Path]:
     SANITIZE = {"heavy_lines.json", "heavy_variants.json", "her_wants.json",
                 "fortunes.json", "book_ask.json"}
 
-    # 1) 明确列出的根文件（她的话类 json 先脱敏）
+    # 只保留结构、清空内容的（这些是她从跟伙伴的对话里长出来的，不适合发出去）
+    # 2026-12-03：用户要求"清掉"，不要改写成通用版
+    EMPTY_OUT = {"heavy_lines.json", "heavy_variants.json", "her_wants.json"}
+
+    # 1) 明确列出的根文件（她的话类 json 先脱敏；指定清空的只留结构）
     for name in ROOT_FILES:
+        if name in EMPTY_OUT and (BASE / name).is_file():
+            import json as _json
+
+            try:
+                src = _json.loads((BASE / name).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(src, dict):
+                src = {k: ([] if isinstance(v, list) else v) for k, v in src.items()}
+            elif isinstance(src, list):
+                src = []
+            (OUT / name).parent.mkdir(parents=True, exist_ok=True)
+            (OUT / name).write_text(_json.dumps(src, ensure_ascii=False, indent=1), encoding="utf-8")
+            written.append(OUT / name)
+            continue
         if name in SANITIZE and (BASE / name).is_file():
             if _sanitize_json(BASE / name, OUT / name):
                 written.append(OUT / name)

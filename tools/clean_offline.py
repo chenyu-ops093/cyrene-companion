@@ -55,6 +55,8 @@ def clean() -> None:
     for p in list((OUT / "python" / "Scripts").glob("*.exe")):
         p.unlink(missing_ok=True)
         n_exe += 1
+    for p in list(OUT.rglob(".agent_harnesses.json")):
+        p.unlink(missing_ok=True)
     cards = OUT / "static" / "cards.html"
     if cards.is_file():
         cards.unlink()
