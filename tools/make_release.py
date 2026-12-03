@@ -84,6 +84,7 @@ DOCS = [
 DENY_DIR_PARTS = {"__pycache__", "uploads", "avatars", ".cache", "node_modules"}
 DENY_SUFFIX = (".pyc", ".pyo", ".bak", ".log", ".db", ".db-wal", ".db-shm", ".lock")
 DENY_NAME_PARTS = ("backup_", ".env.bak", "bak-", "wiped", "recovered_", "trace.", ".jsonl")
+DENY_NAMES = {"cards.html"}
 
 
 # ── 打包时的 json 脱敏 ──────────────────────────────────────
@@ -147,6 +148,8 @@ def _keep(path: Path, rel: Path) -> bool:
     if any(part in DENY_DIR_PARTS for part in rel.parts):
         return False
     name = path.name
+    if name in DENY_NAMES:
+        return False
     if name.endswith(DENY_SUFFIX):
         return False
     if any(x in name for x in DENY_NAME_PARTS):
