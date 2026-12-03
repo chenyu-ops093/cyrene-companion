@@ -166,7 +166,8 @@ def ensure_started() -> bool:
 
         starter = config.BASE_DIR / "launcher" / "start_voice.pyw"
         if not starter.is_file():
-            _logger.warning("找不到 %s", starter)
+            # 离线版/最小版里没有 launcher/：这是正常情况，别在控制台吓人
+            _logger.debug("没有本地语音启动器：%s", starter)
             return False
         try:
             subprocess.Popen(

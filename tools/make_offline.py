@@ -165,6 +165,22 @@ def copy_app() -> None:
     log(f"应用文件: {len([x for x in OUT.rglob('*') if x.is_file()])} 个")
 
 
+
+def _write_bat(path: Path, lines: list[str]) -> None:
+    """批处理写 GBK + CRLF。
+
+    两个坑：
+      · cmd 按系统 ANSI(936) 解析 .bat → UTF-8 的中文会乱码
+      · .bat 必须 CRLF 行尾；只有 LF 时 cmd 会把行切错，echo 的中文被当命令执行
+    另外**不要**在 .bat 里 chcp 65001：GBK 文件 + UTF-8 控制台 = 锟斤拷。
+    """
+    text = "\r\n".join(lines) + "\r\n"
+    try:
+        path.write_bytes(text.encode("gbk"))
+    except UnicodeEncodeError:
+        path.write_bytes(text.encode("gbk", errors="replace"))
+
+
 def write_launchers() -> None:
     """写 start.bat / 验证.bat / 读我.txt。
 
@@ -173,42 +189,38 @@ def write_launchers() -> None:
     """
     nl = "\n"
 
-    (OUT / "start.bat").write_text(
-        nl.join([
-            "@echo off",
-            "chcp 65001 >nul",
-            "setlocal",
-            'cd /d "%~dp0"',
-            "set HF_HOME=%~dp0hf_cache",
-            "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed",
-            "set HF_HUB_OFFLINE=1",
-            "set STREAMLIT_BROWSER_GATHER_USAGE_STATS=false",
-            "if not exist .env copy .env.example .env >nul",
-            "echo.",
-            "echo   正在启动昔涟……第一次会慢一点，之后两三秒",
-            "echo   浏览器没自动打开的话，手动访问 http://127.0.0.1:8501",
-            "echo   关掉这个窗口 = 关掉她",
-            "echo.",
-            '"%~dp0python\\python.exe" -m streamlit run app.py --server.port 8501 --server.headless false',
-            "pause",
-            "",
-        ]),
-        encoding="utf-8",
-    )
+    _write_bat(OUT / "start.bat", [
+        "@echo off",
+        "setlocal",
+        'cd /d "%~dp0"',
+        "set HF_HOME=%~dp0hf_cache",
+        r"set FASTEMBED_CACHE_PATH=%~dp0hf_cache\fastembed",
+        "set HF_HUB_OFFLINE=1",
+        "set PYTHONUTF8=1",
+        "set STREAMLIT_BROWSER_GATHER_USAGE_STATS=false",
+        "if not exist .env copy .env.example .env >nul",
+        "set PORT=8501",
+        'netstat -ano | findstr /c:":8501 " >nul && set PORT=8502',
+        "echo.",
+        "echo   正在启动昔涟……第一次会慢一点，之后两三秒",
+        "echo   地址：http://127.0.0.1:%PORT%",
+        "echo   关掉这个窗口 = 关掉她",
+        "echo.",
+        r'"%~dp0python\python.exe" -m streamlit run app.py --server.port %PORT% --server.headless false',
+        "pause",
+        "",
+    ])
 
-    (OUT / "验证.bat").write_text(
-        nl.join([
-            "@echo off",
-            "chcp 65001 >nul",
-            'cd /d "%~dp0"',
-            "set HF_HOME=%~dp0hf_cache",
-            "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed",
-            '"%~dp0python\\python.exe" verify_install.py',
-            "pause",
-            "",
-        ]),
-        encoding="utf-8",
-    )
+    _write_bat(OUT / "验证.bat", [
+        "@echo off",
+        "set PYTHONUTF8=1",
+        'cd /d "%~dp0"',
+        "set HF_HOME=%~dp0hf_cache",
+        r"set FASTEMBED_CACHE_PATH=%~dp0hf_cache\fastembed",
+        r'"%~dp0python\python.exe" verify_install.py',
+        "pause",
+        "",
+    ])
 
     (OUT / "读我.txt").write_text(
         nl.join([
@@ -257,9 +269,11 @@ def write_launchers() -> None:
             "双击 start.bat 一闪就没了",
             "    → 右键「在终端中打开」，敲 start.bat，看它报什么",
             "",
+            "日志里出现 401 / api key is invalid",
+            "    → key 不对：重新复制一次（别带空格/引号），",
+            "      或者这个 key 已过期/余额用完了",
+            "",
             "页面打得开，但一说就报错",
-            "    → 九成是 .env 里 key 或地址填错了；",
-            "      OPENAI_BASE_URL 结尾要有 /v1",
             "",
             "提示端口 8501 被占用",
             "    → 用记事本打开 start.bat，把 8501 改成 8502，再双击",
@@ -277,7 +291,7 @@ def write_launchers() -> None:
             "· 装了什么：requirements_min.txt",
             "",
             "改了卡片之后想刷新说明：",
-            "    python 目录里的 python.exe tools\export_cards.py",
+            "    python 目录里的 python.exe tools/export_cards.py",
             "",
         ]),
         encoding="utf-8",
