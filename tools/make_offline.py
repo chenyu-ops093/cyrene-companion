@@ -157,7 +157,7 @@ def copy_app() -> None:
     for p in src.rglob("*"):
         if p.is_file():
             rel = p.relative_to(src)
-            if rel.name in {"start.bat", "读我.txt"}:
+            if rel.name in {"start.bat", "读我.txt", ".env"}:
                 continue
             dst = OUT / rel
             dst.parent.mkdir(parents=True, exist_ok=True)

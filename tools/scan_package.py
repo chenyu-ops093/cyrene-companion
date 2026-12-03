@@ -19,15 +19,34 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8")
 
 # 这些出现算"必须清掉"
+import re
+
 HARD = [b"myagent", b"<QQ号>", b"<机器人QQ号>", b"<群号>", b"flask-b1dn"]
+# 真 key 的形状（python 源码里那些 "task-" 不该算）
+HARD_RE = [
+    re.compile(rb"sk-[A-Za-z0-9]{20,}"),
+    re.compile(rb"sk-api-[A-Za-z0-9_-]{16,}"),
+    # 只认"等号后面紧跟一长串 ASCII"的情况；空值、中文占位符都不算
+    re.compile(rb"(?:OPENAI|MINIMAX|BOCHA|QWEATHER)_API_KEY=[ \t]*[A-Za-z0-9_\-]{16,}"),
+]
+HARD_NAME = {".env"}  # 文件名本身就该报
 # 这些出现属正常，只提示
 SOFT = {b"chenyu": "GitHub 用户名（公开）", b"Administrator": "Windows 默认用户名（官方 Python 里带的）"}
 
 
 def scan_bytes(name: str, data: bytes, hard: dict, soft: dict) -> None:
+    from pathlib import PurePosixPath
+
+    if PurePosixPath(name).name == ".env":
+        hard.setdefault(name, []).append(".env")
+        return
     for m in HARD:
         if m in data:
             hard.setdefault(name, []).append(m.decode())
+    for rx in HARD_RE:
+        mt = rx.search(data)
+        if mt:
+            hard.setdefault(name, []).append("疑似密钥：" + mt.group(0)[:12].decode("latin-1") + "…")
     for m, why in SOFT.items():
         if m in data:
             soft.setdefault(name, []).append(f"{m.decode()}（{why}）")

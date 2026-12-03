@@ -25,6 +25,17 @@ OUT = BASE / "dist" / "xilian_offline"
 DIST = BASE / "dist"
 
 
+def _guard_no_env() -> None:
+    """包里绝对不能有 .env（里面有真 key）。
+
+    2026-12-03 踩过：测试时把 .env 拷进包里忘了删，直接打进了 zip。
+    """
+    bad = [p for p in OUT.rglob(".env") if p.is_file()]
+    for p in bad:
+        p.unlink()
+        print(f"   删掉不该在包里的 .env: {p.relative_to(OUT)}")
+
+
 def clean() -> None:
     n_pyc = n_pdb = n_log = 0
     for p in list(OUT.rglob("*.pyc")):
@@ -72,6 +83,7 @@ def make_zip() -> tuple[Path, str]:
 
 if __name__ == "__main__":
     clean()
+    _guard_no_env()
     zp, digest = make_zip()
     print(f"   {zp.name}  {zp.stat().st_size / 1024 / 1024:.0f} MB")
     print(f"   sha256 {digest}")
