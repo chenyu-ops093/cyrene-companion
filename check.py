@@ -21,7 +21,9 @@ import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", "dist", "_backups",
-             "recover_210813", ".venv", "venv", "site-packages"}
+             "recover_210813", ".venv", "venv", "site-packages",
+             # 打包缓存（下载的独立 Python），里面的 tcl 脚本不是我们的代码
+             "build_cache", "xilian_offline"}
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
 # ---------- 先把"自己的输出"锁成 UTF-8（上面那行只管子进程） ----------
