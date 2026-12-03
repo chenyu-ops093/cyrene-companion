@@ -166,44 +166,120 @@ def copy_app() -> None:
 
 
 def write_launchers() -> None:
+    """写 start.bat / 验证.bat / 读我.txt。
+
+    注意：内容里只用 \n，不要手写 \r\n —— write_text 在 Windows 上会把 \n 转成 \r\n，
+    手写 \r\n 就变成 \r\r\n，打开文件会每行隔一个空行。
+    """
+    nl = "\n"
+
     (OUT / "start.bat").write_text(
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "setlocal\r\n"
-        "cd /d \"%~dp0\"\r\n"
-        "set HF_HOME=%~dp0hf_cache\r\n"
-        "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed\r\n"
-        "set HF_HUB_OFFLINE=1\r\n"
-        "set STREAMLIT_BROWSER_GATHER_USAGE_STATS=false\r\n"
-        "if not exist .env copy .env.example .env >nul\r\n"
-        "echo.\r\n"
-        "echo   正在启动昔涟…（第一次会把浏览器打开）\r\n"
-        "echo   关掉这个黑窗口就等于关掉她\r\n"
-        "echo.\r\n"
-        "\"%~dp0python\\python.exe\" -m streamlit run app.py --server.port 8501 --server.headless false\r\n"
-        "pause\r\n",
+        nl.join([
+            "@echo off",
+            "chcp 65001 >nul",
+            "setlocal",
+            'cd /d "%~dp0"',
+            "set HF_HOME=%~dp0hf_cache",
+            "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed",
+            "set HF_HUB_OFFLINE=1",
+            "set STREAMLIT_BROWSER_GATHER_USAGE_STATS=false",
+            "if not exist .env copy .env.example .env >nul",
+            "echo.",
+            "echo   正在启动昔涟……第一次会慢一点，之后两三秒",
+            "echo   浏览器没自动打开的话，手动访问 http://127.0.0.1:8501",
+            "echo   关掉这个窗口 = 关掉她",
+            "echo.",
+            '"%~dp0python\\python.exe" -m streamlit run app.py --server.port 8501 --server.headless false',
+            "pause",
+            "",
+        ]),
         encoding="utf-8",
     )
+
     (OUT / "验证.bat").write_text(
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "cd /d \"%~dp0\"\r\n"
-        "set HF_HOME=%~dp0hf_cache\r\n"
-        "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed\r\n"
-        "\"%~dp0python\\python.exe\" verify_install.py\r\n"
-        "pause\r\n",
+        nl.join([
+            "@echo off",
+            "chcp 65001 >nul",
+            'cd /d "%~dp0"',
+            "set HF_HOME=%~dp0hf_cache",
+            "set FASTEMBED_CACHE_PATH=%~dp0hf_cache\\fastembed",
+            '"%~dp0python\\python.exe" verify_install.py',
+            "pause",
+            "",
+        ]),
         encoding="utf-8",
     )
+
     (OUT / "读我.txt").write_text(
-        "昔涟 · 解压即用版\r\n"
-        "====================\r\n\r\n"
-        "1. 解压到任意目录（路径别带太多中文/空格更稳）\r\n"
-        "2. 双击 验证.bat —— 看有没有报错\r\n"
-        "3. 打开 .env，填三行：OPENAI_API_KEY / OPENAI_BASE_URL / MODEL\r\n"
-        "4. 双击 start.bat，浏览器会自动打开 http://127.0.0.1:8501\r\n\r\n"
-        "这个包里已经带了 Python 和全部依赖，不用装任何东西。\r\n"
-        "向量模型也预置在 hf_cache\\ 里，第一次启动不用联网下载。\r\n\r\n"
-        "关掉 start.bat 的黑窗口 = 关掉她。\r\n",
+        nl.join([
+            "昔涟 · 解压即用版",
+            "================================",
+            "",
+            "这个包里已经带了 Python 和全部依赖，不用装任何东西。",
+            "向量模型也预置在 hf_cache 里，启动不联网下载。",
+            "",
+            "--------------------------------",
+            "第一次用（四步）",
+            "--------------------------------",
+            "",
+            "1) 解压到任意目录（中文路径、带空格也行）",
+            "",
+            "2) 双击 验证.bat",
+            "   看到几行 [ OK ] 就对了。",
+            "   如果提示「没有 .env」，先做第 3 步再回来跑一次。",
+            "",
+            "3) 用记事本打开 .env，填三行：",
+            "",
+            "      OPENAI_API_KEY=你的 key",
+            "      OPENAI_BASE_URL=https://api.deepseek.com/v1",
+            "      MODEL=deepseek-flash",
+            "",
+            "   key 从哪来：DeepSeek 开放平台（platform.deepseek.com）注册后创建。",
+            "   用 MiniMax 也行：把 MINIMAX_API_KEY 填上，",
+            "   OPENAI_BASE_URL 换成 https://api.minimaxi.com/v1，MODEL 写 MiniMax-M3。",
+            "",
+            "4) 双击 start.bat",
+            "   浏览器会自动打开 http://127.0.0.1:8501",
+            "",
+            "--------------------------------",
+            "平时怎么用",
+            "--------------------------------",
+            "",
+            "· 开：双击 start.bat（别关那个黑窗口）",
+            "· 关：关掉黑窗口，或者窗口里按 Ctrl+C",
+            "· 她的记忆、日记、聊天记录都在这个文件夹里，",
+            "  换电脑时整个文件夹拷走就行。",
+            "",
+            "--------------------------------",
+            "出问题先看这几条",
+            "--------------------------------",
+            "",
+            "双击 start.bat 一闪就没了",
+            "    → 右键「在终端中打开」，敲 start.bat，看它报什么",
+            "",
+            "页面打得开，但一说就报错",
+            "    → 九成是 .env 里 key 或地址填错了；",
+            "      OPENAI_BASE_URL 结尾要有 /v1",
+            "",
+            "提示端口 8501 被占用",
+            "    → 用记事本打开 start.bat，把 8501 改成 8502，再双击",
+            "",
+            "提示缺 DLL / 无法启动 python.exe",
+            "    → 解压不完整，重新解压一次（别在压缩包里直接双击）",
+            "",
+            "--------------------------------",
+            "里面有什么",
+            "--------------------------------",
+            "",
+            "· 她的人设：docs\她的卡片总览.md",
+            "· 语气与长度：style.md",
+            "· 她为什么在这里：lore_self.txt",
+            "· 装了什么：requirements_min.txt",
+            "",
+            "改了卡片之后想刷新说明：",
+            "    python 目录里的 python.exe tools\export_cards.py",
+            "",
+        ]),
         encoding="utf-8",
     )
 
