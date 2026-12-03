@@ -206,7 +206,7 @@ def write_launchers() -> None:
         "echo   地址：http://127.0.0.1:%PORT%",
         "echo   关掉这个窗口 = 关掉她",
         "echo.",
-        r'"%~dp0python\python.exe" -m streamlit run app.py --server.port %PORT% --server.headless false',
+        r'"%~dp0python\python.exe" -m streamlit run app.py --server.port %PORT% --server.headless false --server.enableStaticServing true',
         "pause",
         "",
     ])
