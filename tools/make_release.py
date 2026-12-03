@@ -90,13 +90,17 @@ DENY_NAMES = {"cards.html"}
 # ── 打包时的 json 脱敏 ──────────────────────────────────────
 # heavy_lines.json / her_wants.json 这类"她的话"里会带着 session id（含群号和你的 QQ 号），
 # 偶尔还有直接叫你名字的句子。发出去的包里不留这些。
-_MARKERS = ("chenyu", "<QQ号>", "<机器人QQ号>", "<群号>", "flask-b1dn")
+_MARKERS = ("chenyu", "flask-b1dn")
 _DROP_KEYS = {"session", "session_id", "owner", "owner_uin", "uin", "qq"}
 
 
 def _dirty(value) -> bool:
+    import re as _re
+
     if isinstance(value, str):
         low = value.lower()
+        if _re.search(r"qq_g\d{6,}_\d{6,}", low):
+            return True
         return any(m in low for m in _MARKERS)
     if isinstance(value, dict):
         return any(_dirty(v) for v in value.values())

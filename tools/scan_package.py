@@ -21,9 +21,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 # 这些出现算"必须清掉"
 import re
 
-HARD = [b"myagent", b"<QQ号>", b"<机器人QQ号>", b"<群号>", b"flask-b1dn"]
+HARD = [b"myagent", b"flask-b1dn"]
 # 真 key 的形状（python 源码里那些 "task-" 不该算）
 HARD_RE = [
+    # 会话 id 形如 qq_g<群号>_<QQ号> —— 号码本身不该写进代码
+    re.compile(rb"qq_g\d{6,}_\d{6,}"),
     re.compile(rb"sk-[A-Za-z0-9]{20,}"),
     re.compile(rb"sk-api-[A-Za-z0-9_-]{16,}"),
     # 只认"等号后面紧跟一长串 ASCII"的情况；空值、中文占位符都不算
