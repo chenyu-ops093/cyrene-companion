@@ -3055,6 +3055,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 承诺台账：这一轮要是又答应了什么、或终于把欠的讲了，都记进账本
+        # （相似的承诺会自动合并成一条，讲过的标 settled，之后不再提）
+        try:
+            if final_answer:
+                import promise_ledger as _pl2
+
+                _pl2.post_turn(owner or "local", final_answer)
+        except Exception:
+            pass
+
         # 危机/冷/被冒犯的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
         # 放在分支派发之前，才能同时盖住 emotion_draft / fact_direct / 普通三条路。
         if final_answer and (_crisis_now or _cold_now or _sting_now):

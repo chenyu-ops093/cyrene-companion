@@ -759,6 +759,15 @@ class ContextBuilder:
         except Exception:
             refuse_block = ""
 
+        # 1.515 承诺台账：答应过什么、还欠着哪些（讲过的别再提）
+        promise_block = ""
+        try:
+            import promise_ledger as _pl
+
+            promise_block = _pl.hint(owner if "owner" in dir() else "local")
+        except Exception:
+            promise_block = ""
+
         # 1.52 她为他做过的事（她自己的一本小账）
         deeds_block = ""
         try:
@@ -1138,6 +1147,29 @@ class ContextBuilder:
                         _prev_user = _blk      # 有的行前面带「（今天）」，不能用 startswith
                     _rows.append(_blk)
                 retrieval["memory"] = "\n".join(_rows)
+        except Exception:
+            pass
+
+        # 承诺类的旧话别当记忆用 —— 她读到「等会儿给你讲讲…」就以为还欠着，
+        # 于是又答应一遍（2026-12-07 的循环：37 条提小时候，只 1 条真讲）。
+        # 真承诺由 promise_ledger 单独管；这里只把旧句子从「回忆」里摘掉。
+        try:
+            if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
+                _shells = ("等会儿", "等会", "待会儿", "改天", "下次", "答应过", "答应你", "欠你", "还上欠")
+                _rows2: list[str] = []
+                _prev2 = ""
+                for _blk in str(retrieval.get("memory") or "").split("\n"):
+                    if not _blk.strip():
+                        continue
+                    _her2 = _blk.split("昔涟：")[-1] if "昔涟：" in _blk else ""
+                    if _her2 and any(w in _her2 for w in _shells) and ("讲" in _her2 or "说" in _her2):
+                        if _rows2 and _rows2[-1] == _prev2:
+                            _rows2.pop()
+                        continue
+                    if "伙伴：" in _blk and "昔涟：" not in _blk:
+                        _prev2 = _blk
+                    _rows2.append(_blk)
+                retrieval["memory"] = "\n".join(_rows2)
         except Exception:
             pass
 
@@ -1662,8 +1694,18 @@ class ContextBuilder:
         # 原则：**边界之前只放每轮都一样的东西**（字节级不变），边界之后才是会变的。
         #   之前把 register（随时段变）、partner_recent（每天变）、diary、rag 都放在前面，
         #   结果前缀几个小时就变一次，缓存命中率很低。
+        # 语气范本：从原台词里挑几句。默认按会话轮换（同一场对话里稳定，才吃得到缓存）；
+        # 设 XILIAN_VOICE_PER_TURN=1 可改成每轮换。
+        try:
+            import voice_samples as _vs
+
+            _vs_key = (task or "") if _vs.PER_TURN else (session_id or "local")
+            voice_samples_block = _vs.block(_vs_key)
+        except Exception:
+            voice_samples_block = ""
+
         STABLE_PREFIX = (
-            f"{system_block}\n{fact_rule_block}\n{style_block}\n{self_block}\n{length_block}\n"
+            f"{system_block}\n{fact_rule_block}\n{style_block}{voice_samples_block}\n{self_block}\n{length_block}\n"
             f"{core_rules}\n{name_block}\n{source_block}"
             f"{facts_block}"
             f"{her_identity_block}"
@@ -1676,7 +1718,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{gap_block}{refuse_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{gap_block}{refuse_block}{promise_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

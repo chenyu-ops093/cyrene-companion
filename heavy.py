@@ -211,10 +211,28 @@ def note(
 
         def _apply(d: dict) -> dict:
             items = list(d.get("items") or [])
-            # 去重：开头 24 个字一样就算同一句
+            # 去重一：开头 24 个字一样就算同一句
             for old in items:
                 if _norm(old.get("text"))[:24] == key:
                     return d
+            # 去重二（语义）：**只对"承诺类"的话生效**
+            #   例："等会儿给你讲讲小时候的事" / "欠你一场小时候的故事"
+            #   普通重话不动它 —— 那些是语气样本，挤成一条反而没味道
+            try:
+                import promise_ledger as _pl
+                import semantic as _sem
+
+                if _pl.detect(body):
+                    _same_owner = [
+                        str(x.get("text") or "")
+                        for x in items
+                        if str(x.get("owner") or "local") == record["owner"]
+                    ]
+                    _idx = _sem.similar(body, _same_owner, 0.87)
+                    if _idx >= 0:
+                        return d
+            except Exception:
+                pass
             items.append(record)
             if len(items) > MAX_ITEMS:
                 items.sort(key=lambda i: (int(i.get("uses") or 0), str(i.get("last_used") or "")))
