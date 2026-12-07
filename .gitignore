@@ -134,3 +134,5 @@ build_cache/
 tmp*/
 dist/_chroma_test/
 *.pdb
+semantic_cache.json
+memory_recall.json
