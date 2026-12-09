@@ -79,35 +79,40 @@ header {
 
 /* ===== 独立应用窗口模式：把"浏览器感"的东西全部收掉 =====
    （用 launcher/tray.pyw 以 Edge 的 --app 模式打开时，配合这些规则就像个桌面程序） */
-[data-testid="stToolbar"] {display: none !important;}       /* 右上角的 Deploy/菜单 */
+/* 注意：不能整个隐藏 stToolbar —— 侧栏收起时「展开」按钮就住在里面。
+   只藏它的菜单/状态/部署这些真正的"浏览器感"控件。 */
+[data-testid="stToolbar"] {display: flex !important; background: transparent !important;}
+[data-testid="stMainMenu"], [data-testid="stStatusWidget"],
+.stDeployButton, [data-testid="stAppDeployButton"] {display: none !important;}
 [data-testid="stDecoration"] {display: none !important;}    /* 顶部彩色装饰条 */
 [data-testid="stStatusWidget"] {display: none !important;}  /* 右下角 Running 状态 */
 .stDeployButton {display: none !important;}
 #MainMenu {visibility: hidden;}
-header[data-testid="stHeader"] {height: 0 !important; background: transparent !important;}
+header[data-testid="stHeader"] {
+    height: 0 !important;
+    background: transparent !important;
+    overflow: visible !important;   /* 高度 0 但别把里面的按钮裁掉 */
+}
 
 /* 顶栏高度收成 0 之后，Streamlit 自带的「展开侧栏」按钮也被一起剪掉了——
    侧栏一旦收起就再也点不回来（2026-12-09 用户踩到）。
-   这里把它单独固定到左上角，保证永远有办法收/开。 */
-[data-testid="stSidebarCollapsedControl"],
-[data-testid="collapsedControl"] {
-    display: block !important;
-    visibility: visible !important;
+   Streamlit 1.64 的实际 id 是 stExpandSidebarButton（在 stToolbar 里面），
+   这里把它钉到左上角，保证永远有办法把侧栏收回来。 */
+[data-testid="stExpandSidebarButton"] {
     position: fixed !important;
-    top: 10px !important;
-    left: 10px !important;
+    top: 8px !important;
+    left: 8px !important;
     z-index: 999999 !important;
-    background: rgba(255, 255, 255, 0.72) !important;
+    display: flex !important;
+    visibility: visible !important;
+    background: rgba(255, 255, 255, 0.75) !important;
     border-radius: 10px !important;
-    padding: 2px 6px !important;
+    padding: 0 4px !important;
     backdrop-filter: blur(8px);
 }
-[data-testid="stSidebarCollapsedControl"] button,
-[data-testid="collapsedControl"] button {
+[data-testid="stExpandSidebarButton"] svg {
     color: #b4556c !important;
 }
-[data-testid="stAppViewContainer"] > .main {padding-top: 1rem !important;}
-[data-testid="stSidebar"] > div:first-child {padding-top: 1rem !important;}
 
 /* 滚动条收窄一点，更像原生应用 */
 ::-webkit-scrollbar {width: 8px; height: 8px;}
