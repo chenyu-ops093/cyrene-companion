@@ -85,6 +85,27 @@ header {
 .stDeployButton {display: none !important;}
 #MainMenu {visibility: hidden;}
 header[data-testid="stHeader"] {height: 0 !important; background: transparent !important;}
+
+/* 顶栏高度收成 0 之后，Streamlit 自带的「展开侧栏」按钮也被一起剪掉了——
+   侧栏一旦收起就再也点不回来（2026-12-09 用户踩到）。
+   这里把它单独固定到左上角，保证永远有办法收/开。 */
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"] {
+    display: block !important;
+    visibility: visible !important;
+    position: fixed !important;
+    top: 10px !important;
+    left: 10px !important;
+    z-index: 999999 !important;
+    background: rgba(255, 255, 255, 0.72) !important;
+    border-radius: 10px !important;
+    padding: 2px 6px !important;
+    backdrop-filter: blur(8px);
+}
+[data-testid="stSidebarCollapsedControl"] button,
+[data-testid="collapsedControl"] button {
+    color: #b4556c !important;
+}
 [data-testid="stAppViewContainer"] > .main {padding-top: 1rem !important;}
 [data-testid="stSidebar"] > div:first-child {padding-top: 1rem !important;}
 
