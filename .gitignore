@@ -136,3 +136,4 @@ dist/_chroma_test/
 *.pdb
 semantic_cache.json
 memory_recall.json
+docs/prompt_快照.md
