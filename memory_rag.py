@@ -179,6 +179,31 @@ def _keyword_tokens(query: str) -> list[str]:
         out.append(token)
     return out[:3]
 
+# 记忆里的"她自己的话"会被当成语言范本（今天累 → 照抄上次的安慰）。
+# 所以进提示词时把「昔涟：」那半截压成大意，只留事实和发生过什么。
+# XILIAN_MEMORY_DIGEST=0 可以关掉。
+_DIGEST_MAX = 18
+
+
+def _digest_doc(doc: str) -> str:
+    import os as _os
+
+    if _os.getenv("XILIAN_MEMORY_DIGEST", "1") in ("0", "false", "no", "off"):
+        return doc
+    try:
+        if "昔涟：" not in doc:
+            return doc
+        head, _, tail = doc.partition("昔涟：")
+        tail = tail.strip()
+        # 只压"一整句话"的情况；短句（≤18 字）不动，免得丢信息
+        if len(tail) <= _DIGEST_MAX:
+            return doc
+        gist = tail[:_DIGEST_MAX].rstrip("，。！？… ")
+        return f"{head}昔涟：（回了一句大意：{gist}…）"
+    except Exception:
+        return doc
+
+
 class MemoryRAG:
     def __init__(self) -> None:
         self.client = None
@@ -438,9 +463,12 @@ class MemoryRAG:
     def _format(header: str, docs: list[str]) -> str:
         if not docs:
             return ""
+        # 只有「聊天记忆」需要压（她自己的原话最容易变成范本）；
+        # lore / 台词 / 读数 这些是设定和素材，压了会丢信息。
+        digest = "记忆" in header or "memory" in header.lower()
         text = header
         for doc in docs:
-            text += f"{doc}\n---\n"
+            text += f"{(_digest_doc(doc) if digest else doc)}\n---\n"
         return text
 
     def recall(
