@@ -1,23 +1,17 @@
-"""承诺台账：她答应过什么、讲没讲、还欠着哪些。
+"""承诺台账 v2：区分"欠着的事"和"要等条件的事"，并且会过期。
 
-为什么要有
-    heavy_lines 里存着她以前说过的话，里面有 10 条是"等会儿给你讲讲小时候的事"。
-    这些句子每次被注入提示词，她就当自己还欠着——于是又说一遍"等会儿讲"，
-    而那件事其实早就讲过了（数据库里能查到 1 条真讲了的）。
-    没有台账 = 永远欠着。这个模块就是那本账。
+v1 的问题（实测）
+    她说「记得呀，人家答应过你——等人家读完了，再慢慢讲给你听♪」
+    → 整句被当成一条承诺存下来，每轮都进 <promises>，标着"提过 4 次"；
+    → 但"读完书"这个条件永远不满足，于是永远欠着、永远提。
+    这不是"提醒不够"，是**承诺没有生命周期**。
 
-一致性
-    · 新承诺进账前先跟 open 的做语义比对，≥0.87 视为同一件事 → 不新增，只 +1
-    · 讲过的标 settled，之后 hint 里不再出现，还会明确写"别再提"
-    · 存 sqlite（跟着 sessions.db 走），向量也存一份，省得每次重算
-
-对外
-    add(owner, text) -> dict         记一条承诺（自动合并相似）
-    open_list(owner, limit=6)        还欠着的
-    settle(owner, idx=None, keyword=None)   标成已兑现
-    hint(owner) -> str               塞进提示词的一段
-    detect(text) -> bool             这句话像不像承诺
-    post_turn(owner, reply)          每轮回复后调用：记承诺 / 结掉已讲的
+v2 规则
+    · kind=once        普通承诺：说了就该做，7 天没做 → 提示"要么讲要么算了"，14 天自动作废
+    · kind=conditional 有条件的（等读完/等有空/等下次…）：**不算欠账**，
+                       不进每轮的 <promises>，最多每 3 天提一次；
+                       条件达成（读完了）才变成"可以讲了"
+    · 存文本时先剥掉"记得呀、人家答应过你"这种应答外壳，只留"要做什么"
 """
 
 from __future__ import annotations
@@ -25,6 +19,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import config
@@ -32,25 +27,69 @@ import config
 DB = Path(config.SESSION_DB)
 THRESHOLD = 0.87
 MAX_OPEN = 6
+ONCE_STALE_DAYS = 7
+ONCE_EXPIRE_DAYS = 14
+COND_SHOW_DAYS = 3
 
-# 像承诺的句子
 _PROMISE_RE = re.compile(r"(答应(过)?你|欠你|等会儿|等会|下次|回头|待会儿|改天)")
 _TOPIC_RE = re.compile(r"(讲|说|聊|告诉)[^，。！？]{0,12}?(事|故事|那个|什么)")
+# 带条件的：等…再…
+_COND_RE = re.compile(r"(等|等到)[^，。！？]{0,14}(再|才)")
+_COND_WORDS = ("读完", "看完", "忙完", "有空", "有空了", "学会", "练好", "想好", "找到")
 
+# 应答外壳 / 语气尾巴
+_SHELL_RE = re.compile(
+    r"^(记得呀|记得|嗯|好呀|好|当然|当然呀)[，,、]?\s*"
+    r"(人家)?(答应过你|答应你|答应过)?[—\-–~～♪，,。 ]*"
+)
+_TAIL_RE = re.compile(r"[♪~～ ]+$")
 
-# ── 话题核心：剥掉"等会儿/欠你/答应/给你"这类外壳再比 ──────────────
-# 直接比整句时，"等会儿给你讲讲小时候的事" 和 "欠你一场小时候的故事"
-# 只有 0.752（阈值 0.87 就漏了）；剥掉外壳后是 0.885，能合上。
 _LEAD_RE = re.compile(r"(等会儿|等会|待会儿|改天|下次|回头|答应(过)?(你)?|欠你|给你|人家|我)")
 _VERB_RE = re.compile(r"(讲讲|讲|说说|说|聊聊|聊|告诉你|告诉)")
-_TAIL_RE = re.compile(r"呀|呢|吧|哦|啦|嘛|[。！？，、,.!?~～♪ ]")
+_TAIL2_RE = re.compile(r"呀|呢|吧|哦|啦|嘛|[。！？，、,.!?~～♪ ]")
+
+
+def _conn() -> sqlite3.Connection:
+    con = sqlite3.connect(str(DB), timeout=5)
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS promises (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               owner TEXT NOT NULL,
+               text TEXT NOT NULL,
+               topic TEXT,
+               embedding BLOB,
+               status TEXT NOT NULL DEFAULT 'open',
+               mentions INTEGER NOT NULL DEFAULT 1,
+               created_at TEXT NOT NULL,
+               last_mentioned TEXT,
+               settled_at TEXT
+           )"""
+    )
+    # v2 新增列（老库平滑升级）
+    cols = {r[1] for r in con.execute("PRAGMA table_info(promises)")}
+    for name, ddl in (
+        ("kind", "TEXT DEFAULT 'once'"),
+        ("condition", "TEXT"),
+        ("due_at", "TEXT"),
+        ("last_shown", "TEXT"),
+    ):
+        if name not in cols:
+            con.execute(f"ALTER TABLE promises ADD COLUMN {name} {ddl}")
+    con.commit()
+    return con
+
+
+def detect(text: str) -> bool:
+    t = text or ""
+    if not _PROMISE_RE.search(t):
+        return False
+    return bool(_TOPIC_RE.search(t)) or "讲" in t or "故事" in t
 
 
 def topic_core(text: str) -> str:
-    """把一句话剥成"要讲的那件事"。"""
     t = _LEAD_RE.sub("", text or "")
     t = _VERB_RE.sub("", t)
-    t = _TAIL_RE.sub("", t)
+    t = _TAIL2_RE.sub("", t)
     return t.strip("的个一场") or (text or "").strip()[:20]
 
 
@@ -70,49 +109,92 @@ def _lcs(a: str, b: str) -> int:
 
 
 def _same_promise(text_a: str, text_b: str) -> tuple[bool, float]:
-    """两条是不是同一件事。（文本→核心→向量比；再给一条"关键词被包含"的兜底）"""
     import semantic
 
     ca, cb = topic_core(text_a), topic_core(text_b)
     s = semantic.cosine(semantic.vec(ca), semantic.vec(cb))
     if s >= 0.75:
         return True, s
-    # "翻神谕牌那回" ⊂ "小时候翻神谕牌的事"：核心有 5 个字连着一样也算同一件
     if _lcs(ca, cb) >= 5 and min(len(ca), len(cb)) <= 12:
         return True, max(s, 0.75)
     return False, s
 
 
-def _conn() -> sqlite3.Connection:
-    con = sqlite3.connect(str(DB), timeout=5)
-    con.execute(
-        """CREATE TABLE IF NOT EXISTS promises (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               owner TEXT NOT NULL,
-               text TEXT NOT NULL,
-               topic TEXT,
-               embedding BLOB,
-               status TEXT NOT NULL DEFAULT 'open',
-               mentions INTEGER NOT NULL DEFAULT 1,
-               created_at TEXT NOT NULL,
-               last_mentioned TEXT,
-               settled_at TEXT
-           )"""
-    )
-    con.commit()
-    return con
-
-
-def detect(text: str) -> bool:
-    """这句像不像一个承诺。"""
-    t = text or ""
-    if not _PROMISE_RE.search(t):
-        return False
-    return bool(_TOPIC_RE.search(t)) or "讲" in t or "故事" in t
-
-
 def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M")
+
+
+def _days_since(ts: str) -> float:
+    try:
+        t = datetime.strptime(str(ts)[:16], "%Y-%m-%d %H:%M")
+        return (datetime.now() - t).total_seconds() / 86400
+    except Exception:
+        return 0.0
+
+
+def clean_promise_text(text: str) -> tuple[str, str, str | None]:
+    """返回 (要做什么, kind, condition)。
+
+    例：「记得呀，人家答应过你——等人家读完了，再慢慢讲给你听♪」
+        → ("讲书里那段给你听", "conditional", "读完书")
+    """
+    t = _SHELL_RE.sub("", str(text or "").strip())
+    t = _TAIL_RE.sub("", t).strip()
+    cond = None
+    kind = "once"
+    if _COND_RE.search(t) or any(w in t for w in _COND_WORDS):
+        kind = "conditional"
+        m = re.search(r"等[^，。！？]{0,14}", t)
+        cond = (m.group(0) if m else "").strip()
+        for w in _COND_WORDS:
+            if w in t:
+                cond = cond or w
+                break
+        # "等人家读完了，再慢慢讲给你听" → "讲书里那段给你听"
+        t = re.sub(r"等[^，。！？]{0,16}(再)?(慢慢)?", "", t)
+        t = re.sub(r"^(就|再)?(慢慢)?", "", t).strip("，,。 ")
+        if "书" in (cond or "") or "读" in (cond or ""):
+            t = "讲书里那段给你听"
+    return (t.strip()[:160] or str(text)[:160]), kind, cond
+
+
+def add(owner: str, text: str) -> dict:
+    import semantic
+
+    owner = str(owner or "local")
+    raw = str(text or "").strip()
+    if not raw:
+        return {"ok": False, "reason": "empty"}
+    clean, kind, cond = clean_promise_text(raw)
+    v = semantic.vec(clean)
+    con = _conn()
+    try:
+        rows = con.execute(
+            "SELECT id, text, mentions, embedding FROM promises WHERE owner=? AND status='open'",
+            (owner,),
+        ).fetchall()
+        best_id, best_s = None, 0.0
+        for rid, rtext, mentions, emb in rows:
+            same, s = _same_promise(clean, rtext)
+            if same and s > best_s:
+                best_id, best_s = rid, s
+        if best_id is not None and best_s > 0:
+            con.execute(
+                "UPDATE promises SET mentions=mentions+1, last_mentioned=? WHERE id=?",
+                (_now(), best_id),
+            )
+            con.commit()
+            return {"ok": True, "merged": True, "id": best_id, "score": round(best_s, 3)}
+        due = (datetime.now() + timedelta(days=ONCE_EXPIRE_DAYS)).strftime("%Y-%m-%d")
+        cur = con.execute(
+            "INSERT INTO promises(owner, text, topic, embedding, status, mentions, created_at, "
+            "last_mentioned, kind, condition, due_at) VALUES(?,?,?,?, 'open', 1, ?, ?, ?, ?, ?)",
+            (owner, clean[:300], topic_core(clean)[:60], _pack(v), _now(), _now(), kind, cond, due),
+        )
+        con.commit()
+        return {"ok": True, "merged": False, "id": cur.lastrowid, "kind": kind, "condition": cond}
+    finally:
+        con.close()
 
 
 def _pack(v: list[float] | None) -> bytes | None:
@@ -133,59 +215,25 @@ def _unpack(b: bytes | None) -> list[float] | None:
     return list(a)
 
 
-def add(owner: str, text: str) -> dict:
-    """记一条承诺。相似的就并进已有的那条。"""
-    import semantic
-
-    owner = str(owner or "local")
-    text = (text or "").strip()
-    if not text:
-        return {"ok": False, "reason": "empty"}
-    v = semantic.vec(text)
-    con = _conn()
-    try:
-        rows = con.execute(
-            "SELECT id, text, mentions, embedding FROM promises WHERE owner=? AND status='open'",
-            (owner,),
-        ).fetchall()
-        best_id, best_s = None, 0.0
-        for rid, rtext, mentions, emb in rows:
-            same, s = _same_promise(text, rtext)
-            if same and s > best_s:
-                best_id, best_s = rid, s
-        if best_id is not None and best_s > 0:
-            con.execute(
-                "UPDATE promises SET mentions=mentions+1, last_mentioned=? WHERE id=?",
-                (_now(), best_id),
-            )
-            con.commit()
-            return {"ok": True, "merged": True, "id": best_id, "score": round(best_s, 3)}
-        cur = con.execute(
-            "INSERT INTO promises(owner, text, topic, embedding, status, mentions, created_at, last_mentioned) "
-            "VALUES(?,?,?,?, 'open', 1, ?, ?)",
-            (owner, text[:300], topic_core(text)[:60], _pack(v), _now(), _now()),
-        )
-        con.commit()
-        return {"ok": True, "merged": False, "id": cur.lastrowid}
-    finally:
-        con.close()
-
-
 def open_list(owner: str, limit: int = MAX_OPEN) -> list[dict]:
     con = _conn()
     try:
         rows = con.execute(
-            "SELECT id, text, mentions, created_at FROM promises "
+            "SELECT id, text, mentions, created_at, kind, condition FROM promises "
             "WHERE owner=? AND status='open' ORDER BY id DESC LIMIT ?",
             (str(owner or "local"), limit),
         ).fetchall()
-        return [{"id": r[0], "text": r[1], "mentions": r[2], "created_at": r[3]} for r in rows]
+        return [
+            {"id": r[0], "text": r[1], "mentions": r[2], "created_at": r[3],
+             "kind": r[4] or "once", "condition": r[5]}
+            for r in rows
+        ]
     finally:
         con.close()
 
 
-def settle(owner: str, idx: int | None = None, keyword: str | None = None) -> int:
-    """结掉一条（或几条）。返回结掉的条数。"""
+def settle(owner: str, idx: int | None = None, keyword: str | None = None,
+           status: str = "settled") -> int:
     import semantic
 
     owner = str(owner or "local")
@@ -208,7 +256,7 @@ def settle(owner: str, idx: int | None = None, keyword: str | None = None) -> in
                     hit = semantic.cosine(q, _unpack(emb)) >= THRESHOLD if emb else False
             if hit:
                 con.execute(
-                    "UPDATE promises SET status='settled', settled_at=? WHERE id=?", (_now(), rid)
+                    "UPDATE promises SET status=?, settled_at=? WHERE id=?", (status, _now(), rid)
                 )
                 n += 1
         con.commit()
@@ -217,60 +265,81 @@ def settle(owner: str, idx: int | None = None, keyword: str | None = None) -> in
         con.close()
 
 
-def hint(owner: str) -> str:
-    """给提示词的一段：还欠着哪些 + 讲过的别再提。"""
-    owner = str(owner or "local")
-    items = open_list(owner)
+def _book_finished() -> str:
+    """当前这本书读完了吗？读完返回书名。"""
     try:
-        con = _conn()
-        settled_n = con.execute(
-            "SELECT COUNT(*) FROM promises WHERE owner=? AND status='settled'", (owner,)
-        ).fetchone()[0]
-        con.close()
+        import bookshelf
+
+        b = bookshelf.current_book()
+        if not b:
+            return ""
+        done = int(b.get("done") or 0)
+        total = int(b.get("total") or b.get("chapters") or 0)
+        if total and done >= total:
+            return str(b.get("title") or "")
     except Exception:
-        settled_n = 0
+        pass
+    return ""
+
+
+def hint(owner: str) -> str:
+    owner = str(owner or "local")
+    items = open_list(owner, limit=10)
     if not items:
         return ""
-    lines = ["\n<promises>", "【你还欠着的事】（说过要讲、要做的；挑一件说，别每轮都提）"]
+
+    book_done = _book_finished()
+    debts: list[str] = []
+    waits: list[str] = []
+
     for it in items:
-        if it["mentions"] >= 3:
-            star = "（已经说了好几次了——要么这一轮就把它讲了，要么就说「算了不讲了」，别再答应一次）"
-        elif it["mentions"] >= 2:
-            star = "（已经提过几次了，别再重复）"
+        age = _days_since(it["created_at"])
+        if it["kind"] == "conditional":
+            cond = it.get("condition") or "等条件"
+            if ("读" in cond or "书" in cond) and book_done:
+                debts.append(f"{it['text']}（《{book_done}》已经读完了，可以讲了）")
+                settle(owner, idx=it["id"])
+                continue
+            if age >= ONCE_EXPIRE_DAYS:
+                settle(owner, idx=it["id"], status="lapsed")
+                continue
+            waits.append(f"{it['text']}（在等：{cond}，别催自己）")
+            continue
+        if age >= ONCE_EXPIRE_DAYS:
+            settle(owner, idx=it["id"], status="lapsed")
+            continue
+        if age >= ONCE_STALE_DAYS:
+            debts.append(
+                f"{it['text']}（已经拖了 {int(age)} 天：这一轮就讲，"
+                f"或者说「算了不讲了」，别再答应一次）"
+            )
+        elif it["mentions"] >= 3:
+            debts.append(f"{it['text']}（说过好几次了：这一轮就讲，或者说算了）")
         else:
-            star = ""
-        lines.append(f"- {it['text'][:80]}{star}")
-    if settled_n:
-        lines.append("（已经讲过的那些不要再提，也别再说「还欠你」——已经还了）")
-    lines.append("</promises>\n")
-    return "\n".join(lines)
+            debts.append(it["text"])
+
+    lines = []
+    if debts:
+        lines += ["【你还欠着的事】（挑一件，别每轮都提）"] + [f"- {x}" for x in debts[:4]]
+    if waits:
+        lines += ["【在等条件的（不算欠账，别当话题提）】"] + [f"- {x}" for x in waits[:2]]
+    if not lines:
+        return ""
+    tail = "（讲过的那些别再提了；说「算了」也算还清）"
+    return "\n<promises>\n" + "\n".join(lines) + "\n" + tail + "\n</promises>\n"
 
 
 def post_turn(owner: str, reply: str) -> None:
-    """每轮回复后：新承诺入库；讲完的结掉。失败静默。"""
     try:
         r = (reply or "").strip()
         if not r:
             return
         if detect(r):
-            # 只存"承诺的那一句"：整段存进去会把视频总结、闲聊也当承诺
-            # （2026-12-07 实测：一段 15 分钟视频的总结被记成了"欠你的事"）
             import re as _re
 
             _sent = [s for s in _re.split(r"(?<=[。！？~♪])", r) if s.strip()]
-            _pick = next(
-                (s for s in _sent if detect(s) and len(s) <= 80),
-                None,
-            )
+            _pick = next((s for s in _sent if detect(s) and len(s) <= 80), None)
             if _pick:
                 add(owner, _pick.strip())
-        # 真的讲了（够长 + 有叙述标记）→ 结掉最像的那条
-        if len(r) >= 90 and any(w in r for w in ("那回", "有一次", "小时候", "那年", "记得")):
-            for it in open_list(owner, limit=3):
-                import semantic
-
-                if semantic.cosine(semantic.vec(r), semantic.vec(it["text"])) >= 0.72:
-                    settle(owner, idx=it["id"])
-                    break
     except Exception:
         pass
