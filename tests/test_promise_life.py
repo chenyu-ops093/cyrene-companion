@@ -37,18 +37,17 @@ class PromiseLifecycleTest(unittest.TestCase):
         con.commit()
         con.close()
 
-    def test_conditional_not_a_debt(self):
-        """「等读完再讲」算在等条件，不进欠账区。"""
+    def test_book_conditional_is_not_a_debt(self):
+        """「等读完再讲」根本不记账：读书是日常，不是欠账（2026-12-10 定的）。"""
         clean, kind, cond = pl.clean_promise_text(
             "记得呀，人家答应过你——等人家读完了，再慢慢讲给你听♪"
         )
         self.assertEqual(kind, "conditional")
         self.assertTrue(cond)
         self.assertIn("讲", clean)
-        pl.add(self.OWNER, "记得呀，人家答应过你——等人家读完了，再慢慢讲给你听♪")
-        hint = pl.hint(self.OWNER)
-        self.assertIn("在等条件", hint)
-        self.assertNotIn("你还欠着的事", hint)
+        r = pl.add(self.OWNER, "记得呀，人家答应过你——等人家读完了，再慢慢讲给你听♪")
+        self.assertTrue(r.get("skipped"), r)
+        self.assertEqual(pl.open_list(self.OWNER), [])
 
     def test_once_promise_goes_stale(self):
         """普通承诺拖到 8 天 → 提示"要么讲要么算了"。"""
