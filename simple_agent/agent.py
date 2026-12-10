@@ -587,6 +587,18 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
         get_logger().warning("写入事实失败（忽略）：%s", exc)
 
 
+# 她这一轮的交流方式（和"要不要调工具"是两件事）
+_BEHAVIORS = {"answer", "comfort", "share", "tease", "extend", "observe"}
+
+
+def _norm_behavior(value) -> tuple[str, bool]:
+    """返回 (合法值, 是否合法)。模型写了别的就退回 answer，并记一笔。"""
+    v = str(value or "").strip().lower()
+    if v in _BEHAVIORS:
+        return v, True
+    return "answer", not v
+
+
 def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
     """把模型的输出归一化成 (kind, tool_name, args, answer)。
 
@@ -2631,6 +2643,19 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     pass
 
             kind, tool_name, args, answer = _normalize_decision(decision)
+
+            # 这一轮她选的交流方式：只用于记录/统计，以及让"别连续同一种"可被验证
+            _beh = "answer"
+            if isinstance(decision, dict):
+                try:
+                    _beh, _beh_ok = _norm_behavior(decision.get("behavior"))
+                    record({"event": "behavior", "behavior": _beh,
+                            "declared": _beh_ok and _beh != "answer"})
+                    if not _beh_ok:
+                        record({"event": "behavior_invalid",
+                                "raw": str(decision.get("behavior"))[:20]})
+                except Exception:
+                    pass
 
             if kind == "tool":
                 call_key = f"{tool_name}:{json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"

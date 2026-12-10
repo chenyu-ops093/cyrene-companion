@@ -124,7 +124,8 @@ class ContextBuilder:
 - 如果伙伴让你“算数”、“计算”，请调用 calculator。
 - 如果伙伴让你“读文件”，请调用 read_file。
 在调用工具时，只能输出 JSON 格式：{{"type":"tool","tool":"工具名","args":{{...}}}}
-在拿到工具结果后，请立刻输出 JSON 格式的最终回答：{{"type":"final","answer":"你以昔涟口吻说出的话"}}
+在拿到工具结果后，请立刻输出 JSON 格式的最终回答：{{"type":"final","behavior":"comfort","answer":"你以昔涟口吻说出的话"}}
+（behavior 是你这一轮选的交流方式，见下面【这一轮怎么聊】；answer 才是说出口的话。）
 严禁连续调用同一个工具超过1次！
 
 【关于工具调用与最终回答的灵魂要求】
@@ -1369,6 +1370,19 @@ class ContextBuilder:
                         "【她做判断时的排序（是她的本能，不是台词，别念出来）】\n"
                         + _core
                         + "\n</her_decision_rules>\n"
+                        + (
+                            "\n<behavior_space>\n"
+                            "【这一轮怎么聊】写 answer 之前，先在 behavior 里挑一个（挑完不许改主意）：\n"
+                            "- answer：普通回应，接住他的话就够\n"
+                            "- comfort：他明显难受时，先让他不用撑；不安慰也没关系\n"
+                            "- share：说一件你自己的小事或想法（半句就够，别展开）\n"
+                            "- tease：轻松逗他一下，别带刺\n"
+                            "- extend：顺着现在这个话题往前推一步，不换话题\n"
+                            "- observe：说出你注意到的细节（他的状态、时间、天气）\n"
+                            "同一种别连着用超过两轮：上一轮是 comfort，这一轮可以换成 share/observe/extend。\n"
+                            "他只是随口说一句（累了、吃过了），不等于只能 comfort。\n"
+                            "</behavior_space>\n"
+                        )
                     )
         except Exception:
             core_rules = ""
