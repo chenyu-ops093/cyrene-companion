@@ -315,6 +315,13 @@ class MemoryRAG:
                 "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "user": user_text[:200],
                 "owner": owner,
+                # —— 记忆质量字段（2026-12-10 加）——
+                # 一轮真实对话 = 双方共同经历，可信度满、直接 active
+                "category": "shared_event",
+                "source": "shared_experience",
+                "confidence": 1.0,
+                "importance": 3,
+                "status": "active",
             }
             if session_id:
                 metadata["session_id"] = session_id
@@ -387,6 +394,36 @@ class MemoryRAG:
             docs = (result.get("documents") or [[]])[0]
             dists = (result.get("distances") or [[]])[0]
             metas = (result.get("metadatas") or [[]])[0]
+
+            # 记忆质量过滤：状态 / 来源 / 可信度
+            #   老条目没有这些字段 → 当作 active、可信度 1.0（那时都是真实对话）
+            #   pending（候选待审）绝不能进提示词，否则""推测""会被当成事实
+            try:
+                _ALLOWED = {
+                    "user_explicit", "shared_experience", "character_lore",
+                    "character_experience", "external_source",
+                }
+                _keep = []
+                for _i, _m in enumerate(metas or []):
+                    _m = _m or {}
+                    if str(_m.get("status") or "active") not in ("active", ""):
+                        continue
+                    _src = _m.get("source")
+                    if _src and str(_src) not in _ALLOWED:
+                        continue
+                    try:
+                        _conf = float(_m.get("confidence", 1.0))
+                    except Exception:
+                        _conf = 1.0
+                    if _conf < 0.75:
+                        continue
+                    _keep.append(_i)
+                if len(_keep) != len(metas or []):
+                    docs = [docs[i] for i in _keep if i < len(docs)]
+                    dists = [dists[i] for i in _keep if i < len(dists)]
+                    metas = [metas[i] for i in _keep if i < len(metas)]
+            except Exception:
+                pass
             # 每条记忆带上「多久之前」，让她说旧事时有时间感
             try:
                 from partner_life import _rel

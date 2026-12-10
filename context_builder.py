@@ -340,6 +340,13 @@ class ContextBuilder:
 - 他改口也照记，系统会和旧说法比对，不会直接盖掉
 - 当天就过期的事（早饭、正在做什么）不用标——会被拒收
 
+【记忆候选 · memory_candidates】（可选，别每轮都有）
+遇到**可能值得长期记住**的事（他的偏好、共同经历、你自己的变化），可以提候选：
+{{"memory_candidates":[{{"content":"一句话","category":"partner_fact/partner_preference/shared_event/character_fact/other","source":"user_explicit/user_inferred/shared_experience","confidence":0.0~1.0,"importance":1~5}}]}}
+- 他说过的稳定信息 → source 用 user_explicit
+- 你猜的、或者"偶尔一次"的习惯 → source 用 user_inferred，confidence 给低（≤0.6）
+- 候选不会直接变成记忆，要人审核；所以**宁可多提一个推断，也别把推断写成确定**
+
 【你自己心里挂着的 · want】
 冒出自己的念头（想做的、没想明白的）时加：
 {{"want": {{"text": "一句话", "kind": "自己的 / 没想明白 / 奇怪的现象", "why": "可空"}}}}

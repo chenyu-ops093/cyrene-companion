@@ -3102,6 +3102,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
+        # 记忆候选：模型提的"可能是事实"的东西先进待审，不直接进向量库
+        try:
+            if isinstance(decision, dict) and decision.get("memory_candidates"):
+                import memory_candidates as _mc
+
+                _n = _mc.add(owner or "local", decision.get("memory_candidates") or [])
+                if _n:
+                    record({"event": "memory_candidates", "n": _n})
+        except Exception:
+            pass
+
         # 承诺台账 + 天气节制：这一轮说完就记账
         try:
             if final_answer:
