@@ -3109,7 +3109,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
                 _n = _mc.add(owner or "local", decision.get("memory_candidates") or [])
                 if _n:
-                    record({"event": "memory_candidates", "n": _n})
+                    # 不让人肉审：按规则自动判（推断的直接丢，明确的才入库）
+                    _d = _mc.auto_decide(owner or "local", str(task or ""))
+                    record({"event": "memory_candidates", "n": _n, **_d})
         except Exception:
             pass
 

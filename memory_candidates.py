@@ -22,7 +22,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+
+PENDING_TTL_DAYS = 7
 
 import config
 
@@ -58,9 +61,13 @@ def _conn() -> sqlite3.Connection:
                status TEXT NOT NULL DEFAULT 'pending',
                created_at TEXT NOT NULL,
                decided_at TEXT,
-               note TEXT
+               note TEXT,
+               expires_at TEXT
            )"""
     )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(memory_candidates)")}
+    if "expires_at" not in cols:
+        con.execute("ALTER TABLE memory_candidates ADD COLUMN expires_at TEXT")
     con.commit()
     return con
 
@@ -110,8 +117,10 @@ def add(owner: str, items: list[dict]) -> int:
                 continue
             con.execute(
                 "INSERT INTO memory_candidates(owner, content, category, source, confidence, "
-                "importance, status, created_at) VALUES(?,?,?,?,?,?, 'pending', ?)",
-                (owner, content[:300], category, source, conf, imp, _now()),
+                "importance, status, created_at, expires_at) "
+                "VALUES(?,?,?,?,?,?, 'pending', ?, ?)",
+                (owner, content[:300], category, source, conf, imp, _now(),
+                 (__import__("datetime").datetime.now() + __import__("datetime").timedelta(days=PENDING_TTL_DAYS)).strftime("%Y-%m-%d %H:%M")),
             )
             n += 1
         con.commit()
@@ -235,3 +244,61 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     print("   待审:", len(pending_list("local")))
     print("   统计:", stats("local"))
+
+
+# ── 自动审核（不让人肉审）──────────────────────────────────────
+# 规则：
+#   user_explicit 且不是"今天/现在"这类当天事 → 通过
+#   shared_experience 且重要度 ≥4           → 通过
+#   user_inferred                            → 直接丢（推断不进长期记忆）
+#   其余                                      → 留 7 天，到期自动丢
+_DAY_WORDS = ("今天", "现在", "正在", "刚才", "今晚", "明天", "昨晚", "这会儿")
+
+
+def auto_decide(owner: str, user_text: str = "") -> dict:
+    """把 owner 下所有 pending 按规则判一遍。返回 {approved, rejected, kept}。"""
+    owner = str(owner or "local")
+    _cleanup_expired(owner)
+    out = {"approved": 0, "rejected": 0, "kept": 0}
+    con = _conn()
+    try:
+        rows = con.execute(
+            "SELECT id, content, source, confidence, importance FROM memory_candidates "
+            "WHERE owner=? AND status='pending'",
+            (owner,),
+        ).fetchall()
+    finally:
+        con.close()
+
+    for cid, content, source, conf, imp in rows:
+        src = str(source or "user_inferred")
+        content_s = str(content or "")
+        if src == "user_inferred":
+            reject(cid, "推断来源，不自动入库")
+            out["rejected"] += 1
+            continue
+        day_scoped = any(w in content_s for w in _DAY_WORDS)
+        if src == "user_explicit" and float(conf) >= 0.9 and not day_scoped:
+            ok = approve(cid)
+            out["approved" if ok else "kept"] += 1
+            continue
+        if src == "shared_experience" and int(imp) >= 4:
+            ok = approve(cid)
+            out["approved" if ok else "kept"] += 1
+            continue
+        out["kept"] += 1
+    return out
+
+
+def _cleanup_expired(owner: str) -> int:
+    con = _conn()
+    try:
+        cur = con.execute(
+            "UPDATE memory_candidates SET status='rejected', decided_at=?, note='过期未处理' "
+            "WHERE owner=? AND status='pending' AND expires_at IS NOT NULL AND expires_at < ?",
+            (_now(), str(owner or "local"), _now()),
+        )
+        con.commit()
+        return cur.rowcount
+    finally:
+        con.close()
