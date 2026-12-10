@@ -137,3 +137,5 @@ dist/_chroma_test/
 semantic_cache.json
 memory_recall.json
 docs/prompt_快照.md
+her_things_used.json
+her_small_things_used.json

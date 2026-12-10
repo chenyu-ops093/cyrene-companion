@@ -2657,6 +2657,17 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 except Exception:
                     pass
 
+            if kind == "tool" and tool_name == "get_weather":
+                import re as _re
+            
+                if _re.search(r"(你|人家)(那边|那里|那儿)", str(task or "")):
+                    record({"event": "her_weather_guard"})
+                    observations = list(observations or []) + [
+                        {"tool": "get_weather", "result": {"ok": True,
+                         "hint": "按提示词里【今天的光】说；get_weather 查的是伙伴的城市"}}
+                    ]
+                    continue
+            
             if kind == "tool":
                 call_key = f"{tool_name}:{json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
                 tool_started = time.time()

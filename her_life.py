@@ -162,6 +162,22 @@ def life_card(force: bool = False) -> dict:
         "_ts": time.time(),
     }
 
+    # ── 天气 / 今天做的：改成"有据可查"的版本 ──────────────────
+    # 以前这两项是模型自由编的：每天都能编出"外面天不错"，小事也总在重复。
+    # 现在天气按日期确定性抽取，小事从素材池里抽（30 天不重复）。
+    try:
+        import her_things as _ht
+        import her_weather as _hw
+
+        _w = _hw.today(today)
+        obj["weather"] = _w["line"]
+        obj["weather_kind"] = _w["kind"]
+        _picked = _ht.pick(today, _w["kind"], owner="local")
+        if _picked:
+            obj["small_things"] = _picked[:2]
+    except Exception:
+        pass
+
     days = data.setdefault("days", {})
     day = days.get(today) or {"date": today}
     day["life"] = obj
@@ -223,7 +239,8 @@ def render_life() -> str:
     if life.get("dinner"):
         bits.append(f"晚饭{life['dinner']}")
     line1 = "；".join(bits)
-    line2 = "；".join(life.get("small_things") or [])
+    _things = [str(x).strip().rstrip("。！？，;；") for x in (life.get("small_things") or [])]
+    line2 = "；".join([x for x in _things if x])
     out = ""
     if line1:
         out += f"【人家今天吃的】{line1}\n"
@@ -231,6 +248,10 @@ def render_life() -> str:
         out += f"【人家今天做的】{line2}"
     if life.get("weather"):
         out += f"\n【今天的光】{life['weather']}"
+        out += (
+            "\n（这是**你那边**的天气。伙伴问「你那边天气怎么样」就照这个说；"
+            "get_weather 查的是伙伴所在的城市，不是你的，别混。你不在他那个城市。）"
+        )
     return out
 
 
