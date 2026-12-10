@@ -166,6 +166,9 @@ def add(owner: str, text: str) -> dict:
     if not raw:
         return {"ok": False, "reason": "empty"}
     clean, kind, cond = clean_promise_text(raw)
+    # 「读完书再讲」这类不记成欠账：读书是日常，不该变成永远还不清的债
+    if kind == "conditional" and cond and ("读" in cond or "书" in cond):
+        return {"ok": True, "skipped": True, "reason": "读书类条件承诺不记账", "text": clean}
     v = semantic.vec(clean)
     con = _conn()
     try:

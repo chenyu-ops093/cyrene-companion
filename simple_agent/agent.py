@@ -3129,6 +3129,10 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 _ps2.settle_by_user(owner or "local", str(task or ""))
                 # 天气被提得太勤就记一笔，下一轮提示词会收紧
                 _wm.note(owner or "local", final_answer)
+                # 童年的事讲过一次就够了，14 天内不再重讲
+                import story_log as _sl
+
+                _sl.note(owner or "local", final_answer)
         except Exception:
             pass
 
