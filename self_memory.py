@@ -240,17 +240,14 @@ def render(n: int = 6) -> str:
         pass
 
     parts = []
-    if buckets["promise"]:
-        parts.append(
-            "【你答应过的事】（自己说出口的，可以自然提起；别每轮都提）\n"
-            + "\n".join(f"- {x}" for x in buckets["promise"])
-        )
+    # 「答应过的事」现在由 promise_ledger 统一管（带 open/settled）。
+    # 这里再注入一份会有两个来源，容易一边说"记着呢"一边还在欠着。
     said = buckets["preference"] + buckets["wish"] + buckets["dislike"]
     if said:
         parts.append(
             "【你自己说过的话 / 你的偏好】（你亲口说过的；他问起、或正好接到这个话题时再提，"
             "**别自己当新话题往外倒**——「顺带说件小事」那种不要；不用每轮都提）\n"
-            + "\n".join(f"- {x}" for x in said[:4])
+            + "\n".join(f"- {x[:40]}" for x in said[:3])
         )
     if buckets["interest"]:
         parts.append(
