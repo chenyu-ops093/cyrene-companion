@@ -285,6 +285,20 @@ def _book_finished() -> str:
     return ""
 
 
+def _kind_of(text: str) -> str:
+    """同一类承诺只提醒一次（讲的事、唱的歌、要去的地方…）。"""
+    t = str(text or "")
+    if any(w in t for w in ("讲", "说", "聊", "故事")):
+        return "讲"
+    if "唱" in t:
+        return "唱"
+    if any(w in t for w in ("去", "带我", "带你", "一起")):
+        return "去"
+    if any(w in t for w in ("给你", "做", "写", "画", "留")):
+        return "给"
+    return "其他"
+
+
 def hint(owner: str) -> str:
     owner = str(owner or "local")
     items = open_list(owner, limit=10)
@@ -321,11 +335,32 @@ def hint(owner: str) -> str:
         else:
             debts.append(it["text"])
 
+    # 同一类（讲/唱/去/给）只留一条 —— 她容易把同一件事换个说法反复提
+    _seen_kind: set[str] = set()
+    _uniq: list[str] = []
+    for x in debts:
+        k = _kind_of(x)
+        if k in _seen_kind:
+            continue
+        _seen_kind.add(k)
+        _uniq.append(x)
+
     lines = []
-    if debts:
-        lines += ["【你还欠着的事】（挑一件，别每轮都提）"] + [f"- {x}" for x in debts[:4]]
+    if _uniq:
+        lines += [
+            "【你还欠着的事】（挑一件，别每轮都提；**同一类只说一次**，"
+            "别把同一件事换个说法再提一遍）"
+        ] + [f"- {x}" for x in _uniq[:3]]
     if waits:
-        lines += ["【在等条件的（不算欠账，别当话题提）】"] + [f"- {x}" for x in waits[:2]]
+        _wk: set[str] = set()
+        _wu: list[str] = []
+        for x in waits:
+            k = _kind_of(x)
+            if k in _wk:
+                continue
+            _wk.add(k)
+            _wu.append(x)
+        lines += ["【在等条件的（不算欠账，别当话题提）】"] + [f"- {x}" for x in _wu[:2]]
     if not lines:
         return ""
     tail = "（讲过的那些别再提了；说「算了」也算还清）"

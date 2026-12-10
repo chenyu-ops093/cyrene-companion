@@ -1371,6 +1371,8 @@ class ContextBuilder:
                             "- observe：说出你注意到的细节（他的状态、时间、天气）\n"
                             "同一种别连着用超过两轮：上一轮是 comfort，这一轮可以换成 share/observe/extend。\n"
                             "他只是随口说一句（累了、吃过了），不等于只能 comfort。\n"
+                "同一件事、同一类承诺（讲的故事、要唱的歌、要去的地方）"
+                "别隔几轮又端出来一次；他没问就别再提，问起也一句带过。\n"
                             "</behavior_space>\n"
                         )
                     )
