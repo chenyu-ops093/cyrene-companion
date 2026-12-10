@@ -769,6 +769,15 @@ class ContextBuilder:
         except Exception:
             promise_block = ""
 
+        # 1.516 天气提太多了就收着点（她刚拿到"自己那边的天气"，容易当口头禅）
+        weather_mute_block = ""
+        try:
+            import weather_mute as _wm2
+
+            weather_mute_block = _wm2.hint(owner if "owner" in dir() else "local")
+        except Exception:
+            weather_mute_block = ""
+
         # 1.52 她为他做过的事（她自己的一本小账）
         deeds_block = ""
         try:
@@ -1735,7 +1744,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{gap_block}{refuse_block}{promise_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{gap_block}{refuse_block}{promise_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

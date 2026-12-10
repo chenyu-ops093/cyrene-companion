@@ -2660,7 +2660,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if kind == "tool" and tool_name == "get_weather":
                 import re as _re
             
-                if _re.search(r"(你|人家)(那边|那里|那儿)", str(task or "")):
+                _task_s = str(task or "")
+                # 「XX天气」里的 XX 若是地名，就是查伙伴那边；否则问的是她自己
+                _STOP = {"今天", "明天", "昨天", "后天", "现在", "那边", "这边",
+                         "人家", "你那边", "那边儿", "这里", "那儿"}
+                _m_city = _re.search(r"([\u4e00-\u9fa5]{2,4})(?:的)?天气", _task_s)
+                _city_asked = bool(_m_city) and _m_city.group(1) not in _STOP
+                _ask_her = bool(_re.search(r"(你|人家)(那边|那里|那儿)", _task_s)) or (
+                    "天气" in _task_s
+                    and not _city_asked
+                    and not _re.search(r"(市|区|县|我这边|我们这边|伙伴那边|他那边)", _task_s)
+                )
+                if _ask_her:
                     record({"event": "her_weather_guard"})
                     observations = list(observations or []) + [
                         {"tool": "get_weather", "result": {"ok": True,
@@ -3091,13 +3102,20 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 承诺台账：这一轮要是又答应了什么、或终于把欠的讲了，都记进账本
-        # （相似的承诺会自动合并成一条，讲过的标 settled，之后不再提）
+        # 承诺台账 + 天气节制：这一轮说完就记账
         try:
             if final_answer:
                 import promise_ledger as _pl2
+                import promise_settle2 as _ps2
+                import weather_mute as _wm
 
                 _pl2.post_turn(owner or "local", final_answer)
+                # 真讲过的承诺结掉（话题对上、且不是"等会儿讲"的口气）
+                _ps2.settle_if_told(owner or "local", final_answer)
+                # 他说"听完了/谢谢"也算兑现
+                _ps2.settle_by_user(owner or "local", str(task or ""))
+                # 天气被提得太勤就记一笔，下一轮提示词会收紧
+                _wm.note(owner or "local", final_answer)
         except Exception:
             pass
 
