@@ -166,6 +166,11 @@ def add(owner: str, text: str) -> dict:
     if not raw:
         return {"ok": False, "reason": "empty"}
     clean, kind, cond = clean_promise_text(raw)
+    # 承诺必须是短句：超过 50 字的是她一段叙事/感慨，不是"欠你的事"
+    # （2026-12-11 实测被存进去过整段"秋千上那句讲完…"）
+    if len(clean) > 40 or "——" in clean or "：" in clean:
+        # 长句 / 带破折号或冒号的，是她的一段叙事或感慨，不是"欠你的事"
+        return {"ok": True, "skipped": True, "reason": "不是承诺（太长或像叙事）"}
     # 「读完书再讲」这类不记成欠账：读书是日常，不该变成永远还不清的债
     if kind == "conditional" and cond and ("读" in cond or "书" in cond):
         return {"ok": True, "skipped": True, "reason": "读书类条件承诺不记账", "text": clean}
