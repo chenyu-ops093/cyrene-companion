@@ -527,6 +527,25 @@ def _grounded_in(key: str, value: str, task: str) -> bool:
     return bool(v & u)
 
 
+def _fact_plausible(task: str, key: str, value: str) -> bool:
+    """这条"事实"值不值得记。
+
+    2026-12-11 实测：他问"麻辣烫还是烧烤"，她答麻辣烫，
+    结果被记成「伙伴喜欢的食物 = 麻辣烫」——他压根没表态。
+    """
+    t = str(task or "")
+    k = str(key or "")
+    v = str(value or "")
+    # 选择题（还是/哪个/拿主意/帮我选）不算表态
+    if any(w in t for w in ("还是", "哪个", "拿主意", "帮我选", "挑一个", "选哪个")):
+        return False
+    # 偏好类事实必须在他原话里出现过，否则是模型替他表了态
+    if any(w in k for w in ("喜欢", "爱", "偏好", "最爱", "讨厌")):
+        if v and v not in t:
+            return False
+    return True
+
+
 def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "") -> None:
     """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
 
@@ -3112,6 +3131,22 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     # 不让人肉审：按规则自动判（推断的直接丢，明确的才入库）
                     _d = _mc.auto_decide(owner or "local", str(task or ""))
                     record({"event": "memory_candidates", "n": _n, **_d})
+        except Exception:
+            pass
+
+        # 童年的事 14 天内不许再端出来：回复里带"小时候/童年"的句子直接摘掉
+        # （提示词已经说了，她还是爱拿它当可爱收尾 —— 2026-12-11 实测 Q12）
+        try:
+            import re as _re_s
+            import story_log as _sl3
+
+            if _sl3.told_days(owner or "local") <= 14 and final_answer:
+                _sent = _re_s.split(r"(?<=[。！？~♪])", final_answer)
+                _kept = [s for s in _sent if not _re_s.search(r"(小时候|童年)", s)]
+                if _kept and len(_kept) != len(_sent):
+                    final_answer = "".join(_kept).strip()
+                    record({"event": "childhood_trim",
+                            "dropped": len(_sent) - len(_kept)})
         except Exception:
             pass
 

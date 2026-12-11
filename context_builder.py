@@ -747,6 +747,51 @@ class ContextBuilder:
         except Exception:
             prefs_block = ""
 
+        # 1.5156 他在考你记性：别只接最后一句，回头扫一遍 <history>
+        recall_block = ""
+        try:
+            import re as _re_r
+
+            if _re_r.search(r"(你还记得|记得我(刚才|前面|之前)|我刚才说|前面说|之前说|我说过)", str(task or "")):
+                # 把他说过的自述挑出来摆在明面上：只靠 <history> 她容易只接最后一句
+                # 只挑"说他自己状态"的句子：不然最近三句可能是聊女孩子、点外卖
+                _STATE = ("忙", "累", "迷茫", "挫败", "烦", "难受", "睡不着", "头昏",
+                          "焦虑", "空", "摆烂", "撑不住", "没劲", "压力")
+                _all = []
+                for _m in (history or []):
+                    if not isinstance(_m, dict) or _m.get("role") != "user":
+                        continue
+                    _c = str(_m.get("content") or "").strip()
+                    if not _c or len(_c) < 4:
+                        continue
+                    if _re_r.search(r"(你还记得|记得我|刚才说)", _c):
+                        continue
+                    _all.append(_c[:38])
+                _said = [x for x in _all if any(w in x for w in _STATE)][-3:]
+                if not _said:
+                    _said = _all[-2:]
+                _list = "".join(f"- {x}\n" for x in _said)
+                recall_block = (
+                    "\n<recall_check>\n"
+                    "【他在考你记不记得】他前面说过这些：\n"
+                    + (_list or "- （今天还没说什么）\n")
+                    + "按顺序挑一两件说出来（用你自己的话），**别只补一句**，"
+                    "也别说「你没细讲」「没听见」。\n"
+                    "只能用上面这几条，**别拿更早的记忆来凑**——说错了比说少更糟。\n"
+                    "</recall_check>\n"
+                )
+        except Exception:
+            recall_block = ""
+
+        # 1.5157 童年的事讲过了就别重讲
+        story_block = ""
+        try:
+            import story_log as _sl2
+
+            story_block = _sl2.hint(owner if "owner" in dir() else "local")
+        except Exception:
+            story_block = ""
+
         # 1.516 天气提太多了就收着点（她刚拿到"自己那边的天气"，容易当口头禅）
         weather_mute_block = ""
         try:
@@ -1724,7 +1769,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{gap_block}{refuse_block}{promise_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，
