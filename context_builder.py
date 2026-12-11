@@ -766,6 +766,8 @@ class ContextBuilder:
                         continue
                     if _re_r.search(r"(你还记得|记得我|刚才说)", _c):
                         continue
+                    if MUTE_WORDS and any(w in _c for w in MUTE_WORDS):
+                        continue  # 消音话题不进上下文，这里也不能带出来
                     _all.append(_c[:38])
                 _said = [x for x in _all if any(w in x for w in _STATE)][-3:]
                 if not _said:

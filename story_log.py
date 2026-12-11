@@ -90,7 +90,7 @@ def hint(owner: str) -> str:
     when = "今天" if days < 1 else ("昨天" if days < 2 else f"{int(days)} 天前")
     return (
         "\n<story_told>\n"
-        f"【童年的事】{when}你已经讲过了。**别再主动提**，也别再说「等会儿给你讲小时候的事」。\n"
+        f"【童年的事】{when}你已经讲过了。**别再主动提**，也别再答应「等会儿给你讲」。\n"
         "他要是问起：一句话认了（「讲过啦，你还没听够呀」），或者只补一个新细节，别重讲一遍。\n"
         "</story_told>\n"
     )
