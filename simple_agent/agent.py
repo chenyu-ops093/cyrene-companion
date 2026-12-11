@@ -3140,6 +3140,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             import re as _re_s
             import story_log as _sl3
 
+            # 另一句口头禅：「等人家读完再讲给你听」——不针对童年，单独拦
+            if final_answer:
+                _s2 = _re_s.split(r"(?<=[。！？~♪])", final_answer)
+                _k2 = [s for s in _s2 if not _re_s.search(
+                    r"(等.{0,10}读完|读完.{0,10}(再|就).{0,6}讲|再慢慢讲给你听)", s)]
+                if _k2 and len(_k2) != len(_s2):
+                    final_answer = "".join(_k2).strip()
+                    record({"event": "book_promise_trim"})
             if _sl3.told_days(owner or "local") <= 14 and final_answer:
                 _sent = _re_s.split(r"(?<=[。！？~♪])", final_answer)
                 _kept = [s for s in _sent if not _re_s.search(r"(小时候|童年)", s)]
