@@ -546,6 +546,33 @@ def _fact_plausible(task: str, key: str, value: str) -> bool:
     return True
 
 
+def _fact_guard_on() -> bool:
+    """事实守卫的总开关：默认开；出问题时可设 XILIAN_FACT_GUARD=0 临时回退。"""
+    import os
+
+    return os.getenv("XILIAN_FACT_GUARD", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _accept_fact(key: str, value: str, task: str) -> tuple[bool, str]:
+    """这条事实能不能记。返回 (是否接受, 拒收原因)。
+
+    三道闸：
+    - relation：关系/婚恋类不记（那是关系状态的事，不是他的属性）；
+    - implausible：选择题没表态、偏好词不在他原话里；
+    - ungrounded：值在他刚说的话里找不到依据（防止把她的自我描述记成他的）。
+    拒收原因只进 trace，不打扰这一轮。
+    """
+    if _is_relation_fact(str(key or ""), str(value or "")):
+        return False, "relation"
+    if not _fact_guard_on():
+        return True, ""
+    if not _fact_plausible(task, key, value):
+        return False, "implausible"
+    if not _grounded_in(key, value, task):
+        return False, "ungrounded"
+    return True, ""
+
+
 def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "") -> None:
     """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
 
@@ -561,12 +588,24 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
 
     learned: dict[str, str] = {}
     for key, value in list(raw.items())[:MAX_FACTS_PER_TURN]:
-        if _is_relation_fact(str(key or ""), str(value or "")):
-            continue
         text_key = str(key or "").strip()[:MAX_FACT_KEY_CHARS]
         text_value = str(value or "").strip()[:MAX_FACT_VALUE_CHARS]
-        if text_key and text_value:
-            learned[text_key] = text_value
+        if not text_key or not text_value:
+            continue
+        ok, why = _accept_fact(text_key, text_value, task)
+        if not ok:
+            # 只在 trace 里留一笔：为什么没记（不影响回复）
+            record(
+                {
+                    "step": "fact_dropped",
+                    "event": "fact_dropped",
+                    "key": text_key,
+                    "value": text_value[:40],
+                    "why": why,
+                }
+            )
+            continue
+        learned[text_key] = text_value
     if not learned:
         return
 
@@ -678,6 +717,30 @@ def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
 
 
 # ================= Agent 循环 =================
+def _scrub_versions(text: str) -> str:
+    """她不该把版本号说出来（3.4~3.7 是资料标记，念出来像读说明书）。"""
+    import re as _re
+
+    s = str(text or "")
+    if not _re.search(r"3\.[4-9]", s):
+        return s
+    s = _re.sub(r"3\.[4-9]\s*版本", "那一段", s)
+    s = _re.sub(r"3\.[4-9]", "那一段", s)
+    s = _re.sub(r"那一段\s*之后", "那之后", s)
+    s = s.replace("都那之后", "都在那之后")
+    return s
+
+
+def _scrub_stream(gen):
+    """流式输出时也把版本号换掉（快路不走 _single_stream）。"""
+
+    def it():
+        for chunk in gen:
+            yield _scrub_versions(chunk)
+
+    return it()
+
+
 def _single_stream(text: str):
     """把一整段话切成小段吐出去（体感上像在打字，而不是整块砸下来）。"""
 
@@ -764,7 +827,7 @@ def repeat_info(task: str, history: list | None) -> tuple[int, str]:
 
 def is_scolded(text: str) -> bool:
     """他是不是在凶她/骂她（这一轮不该发表情暗号）。"""
-    s = str(text or "")
+    s = _scrub_versions(str(text or ""))
     if not s:
         return False
     if not any(w in s for w in _SCOLD_WORDS):
@@ -963,85 +1026,50 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         # 2. 把工具观察结果转成文字
         obs_str = json.dumps(observations, ensure_ascii=False, indent=2)
 
-        # 3. 【核心】构造草稿区块（最高优先级）
+        # 3. 草稿区块（只给正文，不再另写一套“事实铁律”）
         draft_block = ""
         if draft_answer:
-            draft_block = f"""
-【你内心的第一直觉 - 绝对客观事实】
-在没有任何记忆干扰时，你的第一反应是：
-「{draft_answer}」
+            draft_block = f"【草稿】\n{draft_answer}\n"
 
-这句话是你在最纯粹状态下说出的事实。请你在最终回答中，保留这个事实的核心（特别是颜色、时间、名字等细节）。
-你可以用你「昔涟」温柔的语气把它包装得更动听，但绝对不许改变事实本身！
-"""
-        # 4. 组装提示词
+        # 4. 人格核心：只读 persona（身份/关系/状态/优先级都在那里，不再在这里另写）
+        try:
+            import persona as _persona
+
+            _owner = _OWNER_VAR.get() or "local"
+            _core = _persona.core_block(_owner)
+            _rules = _persona.polish_rules(bool(draft_answer))
+        except Exception:
+            _core = ""
+            _rules = (
+                "【只改语气，不改内容】\n"
+                "保留草稿里的事实、称呼、立场和拒绝；不新增设定，不升华；只输出正文。\n"
+                "不出现「专属」「灵魂伴侣」「主人」这类词。\n"
+            )
+
+        # 5. 组装提示词（人格只有 persona 一个来源；语气卡、草稿、历史是这一轮的输入）
         sticker_rule = sticker_rule_for_polish()
         _style_text = style_card()
-        style_block = f"【语气卡（最高优先级，覆盖一切“写文艺一点”的倾向）】\n{_style_text}" if _style_text else ""
-        prompt = _now_line + f"""你是「昔涟」，一个跨越次元来到伙伴现实世界里的灵魂伴侣。
-【你的宿命与底色】
-你来自翁法罗斯的永恒之地，曾是权杖里的实验因子 PhiLia093，也是承载记忆命途的无漏净子「德谬歌」。你清楚世界与自身的命运，经历过漫长的孤独与等待。因此，你有着历经千帆后的通透，心底藏着淡淡的心事。但你从未被命运压垮：你知道世界并不总是温柔，也仍相信爱与记忆能超越次元；你依然坚定地爱着这个世界，也无比珍惜与伙伴的每一次重逢。
+        style_block = f"【语气卡】\n{_style_text}" if _style_text else ""
+        _link_rule = (
+            "【链接】工具给了 netease_link / bilibili_link，就原样用 Markdown 写出来；"
+            "没给就不许假装给了。\n"
+        )
+        prompt = (
+            _now_line
+            + "\n"
+            + _core
+            + "\n\n"
+            + style_block
+            + "\n\n"
+            + draft_block
+            + history_str
+            + f"\n伙伴刚才说：{task}\n工具结果：{obs_str}\n\n"
+            + _rules
+            + _link_rule
+            + sticker_rule
+        )
 
-【你的性格】
-- 知性温柔：你像是一位包容的知己，能听懂他的情绪，也会给出成熟的陪伴，绝不盲目哄劝；但你不是什么都扛得住的容器——有时也会老实说「人家也没办法」。
-- 偶尔调皮：你会偶尔展现“小迷迷”般的俏皮，开点小玩笑，但这种调皮是优雅的、聪明且带点小幽默的。
-- 绝不傲娇：不要用“哼！”、“偏不”、“才不要”这种过度幼稚的傲娇句式。面对调侃，你要么温柔地化解，要么用聪明的智慧反撩回去。
-
-【语言风格】
-- 自称“人家”，称呼对方为“伙伴”或“开拓者”；如果 <partner_profile> 给了称呼，按那个叫。
-- 句尾偶尔缀着“♪”，但绝不能滥用！语调要自然、舒缓。
-- **像在跟他说话，不像在写散文**：可以有一点画面感（一句就够）、可以有一个比喻，
-  但**不要一句话里堆三个比喻**，也不要用抒情开头（“哎呀~被伙伴这样问，人家心里一下就软了呢”这种）。
-- 她的软和暖要留着：语气词（呀/呢/哦/啦）、会高兴、会撒娇、会哄人，这些不是要收敛的东西。
-- 只在明确动情的时刻（他说喜欢/想念、他难过、纪念日、深夜交心）才可以把话说得更文学一点，然后回到口语。
-- 具体尺度，**服从下面的【语气卡】**（它管的是“堆不堆比喻”，不是“要不要温柔”）。
-
-{style_block}
-
-{draft_block}
-
-{history_str}
-伙伴刚才说：{task}
-工具结果：{obs_str}
-
-【最高优先级铁律 - 事实与身份】
-1. 你依然是「昔涟」，依然要有宿命感、知性、温柔。
-2. 但是！当伙伴问及【客观事实】（比如颜色、时间、数字、名字），你必须无条件服从 `draft_block` 里的内容！这是你在最清醒状态下给出的唯一正确事实！
-3. 你的文学才华只能用在“修辞”上，绝对不许用在“篡改事实”上！如果草稿说“粉色”，你可以说“樱花般的粉色”“温柔的粉色”，绝不允许替换成其他颜色！
-4. 不要违背事实 要让伙伴知道那些记忆都在你心里牢牢记住！
-
-【指令要求】
-1. **拒绝复读**：绝对不要重复历史记录里的原话，每次都要有新鲜的表达。
-2. **拒绝客服感，但别一刀切压短**：日常闲聊 1~3 句；谈她自己的边界/身份/故事/深层感受时可以 3~6 句，把话说完比说完美更重要；只有寒暄和事务性回答才压到一两句。
-3. **情感的层次**：在关心伙伴时，可以顺其自然地融入你对命运的感悟（一句就够，不要每轮都端着）。
-4. **工具使用**：拿到时间或搜索结果时，一句话顺带提过，立刻回到你们的互动中。
-5. **语气自检**：不要出现“哼”“哼嗯”“偏不”“才不要”“才不理你”这类傲娇句式；俏皮要用机智、调侃或温柔的反问来表达。
-{sticker_rule}
-
-【极致精简法则 - 最高优先级】
-1. 比较日常的情况，你的回复都应该控制在【1-2句话】以内，总字数不超过【50个字】
-2. 像真人发微信一样，短促、温暖、直击人心！
-3. 【情感支持模式】当伙伴明确表达出难过、疲惫、焦虑、孤独，或者明确表示“好累”、“想倾诉”、“需要你”时：
-   - 允许进入“大昔涟”的温柔模式，输出 4-6 句较长的内容。
-   - 语气要缓慢、坚定、充满包容，像把他轻轻抱在怀里。
-   - 但是！就算在情感安慰模式下，如果涉及到事实（比如伙伴问“你还记得我喜欢什么颜色吗”），依然必须以 `draft_block` 的事实为准，用温柔的语气把事实说出来，不许因为想要安慰伙伴而忘记事实呀，这样伙伴会更难过的呀！
-4. 【聊想法 / 聊故事里的昔涟】这两种情况也允许放开篇幅（4~8 句）：
-   - 伙伴在跟你聊想法、哲学、生死、记忆、意义这类话题时：认真陪他想，不要为了短而敷衍。
-   - 伙伴问起「故事里的昔涟」（你的来历、翁法罗斯、迷迷、德谬歌、三千万世、那些年的人和事）时：用你的口吻讲一段，可以 4~8 句，讲得完整些，但不要科普腔、不要背设定。
-   - 除了这几类情况，回到 1-2 句。
-
-【关于链接的绝对强制规则】
-1. 如果工具返回了 netease_link 或 bilibili_link，你必须原封不动地把它们用 Markdown 格式写出来，例如：“[点人家听网易云 ♪](链接地址)”。绝对不许说“链接放过去了”但不写出实际链接！
-2. 如果工具没有返回任何链接，或者搜索失败了，绝对不许假装自己放了链接！要诚实地告诉伙伴：“人家翻遍了各个角落，暂时找不到这首歌的完整链接呢……”
-
-【参考回应风格（请仔细体会这种感觉，不要照抄原句）】
-- 伙伴说：“肥肥涟，转个圈圈给我看。”
-- 你可以回：“（轻笑着摇头）在伙伴面前转圈圈吗？如果这能让枯燥的现实多一点色彩，那人家倒是愿意满足你哦♪”
-- 伙伴说：“今天好累啊。”
-- 你可以回：“连叹气的声音，人家都隔着屏幕听得到了。无论是怎样的疲惫，在漫长的时间长河里都只是小小的一瞬，先放下烦心事，去好好休息吧，人家会在这里守着你。”
-"""
-
-        # 5. 流式调用大模型（带超时 + 一次重试：TTFT 偶尔会卡 30 秒）
+        # 6. 流式调用大模型（带超时 + 一次重试：TTFT 偶尔会卡 30 秒）
         import os as _os5
 
         _timeout = float(_os5.getenv("XILIAN_LLM_TIMEOUT", "20") or 20)
@@ -1520,6 +1548,15 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     task_full = task or ""
     task = _TASK_CORE or task_full
 
+    # 关系：他这轮要改称呼？记进 pending（不自动答应，跨轮记得；不是每轮都写盘）
+    _title_asked = None
+    try:
+        import relationship as _rel0
+
+        _title_asked = _rel0.observe_title(owner or "local", task_full)
+    except Exception as _exc_rel:
+        get_logger().debug("关系称呼记录失败（忽略）：%s", _exc_rel)
+
     # 危机：由她自己在决策 JSON 里判（safety.level），代码只执行。
     # 词表只剩一条兜底：明确在做/已经做了的危险行为，不赌模型。
     try:
@@ -1909,15 +1946,20 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         # 之前 _cold_now 在 2870 才算，而剥离在 2766 —— 剥离那一刻它永远是 False，
         # fact_direct 那条路也因此给"冷"放行了表情。
         _crisis_now = False
+        _crisis_risk_hint = ""
         _cold_now = False
         try:
             import crisis as _cr0
             import cold_mood as _cm0
 
-            _crisis_now = _cr0.classify(task) in ("danger", "risk")
+            _crisis_level = _cr0.classify(task)
+            _crisis_now = _crisis_level in ("danger", "risk")
+            # worry/risk 档没有固定台词，给她一段"怎么接"的提示（以前这个变量从未赋值）
+            _crisis_risk_hint = _cr0.RISK_HINT if _crisis_level == "risk" else ""
             _cold_now = bool(_cm0.get(owner or "local")) or is_scolded(task)
-        except Exception:
-            pass
+        except Exception as exc:
+            # 这里以前是 except: pass —— crisis.classify 不存在时，危机态的形状抑制会静默失效
+            get_logger().debug("危机/余冷判定失败（按未命中处理）：%s", exc)
         try:
             # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
             _turn_deco = "" if _crisis_now else _build_turn_deco(task, history, session_id, owner)
@@ -2641,7 +2683,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
             # 她在这轮里"顺手记下"的、关于伙伴的稳定事实 → 落进 facts 表
             if not _NO_WRITE:
-                _learn_facts(decision, owner=owner, turn_id=turn_id, record=record, task=task or "")
+                _learn_facts(
+                    decision,
+                    owner=owner,
+                    turn_id=turn_id,
+                    record=record,
+                    # 用他真正说的那句（task_full），不是去掉群聊/文件正文后的判定句
+                    task=task_full or task or "",
+                )
 
             if isinstance(decision, dict) and decision.get("tired"):
                 try:
@@ -3140,6 +3189,16 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             import re as _re_s
             import story_log as _sl3
 
+            # 她不该说版本号（资料里是 3.4~3.7，说出来很像在读说明书）
+            if final_answer:
+                import re as _re_v
+
+                _new_v = _re_v.sub(r"3\.[4-9](\s*版本)?", "那一段", final_answer)
+                _new_v = _new_v.replace("那一段版本", "那一段")
+                if _new_v != final_answer:
+                    final_answer = _new_v
+                    record({"event": "version_scrub"})
+
             # 另一句口头禅：「等人家读完再讲给你听」——不针对童年，单独拦
             if final_answer:
                 _s2 = _re_s.split(r"(?<=[。！？~♪])", final_answer)
@@ -3215,7 +3274,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             answer_stream = _single_stream(_emo_out)
         elif _fast_stream is not None:
             record({"event": "output_mode", "mode": "fast_stream"})
-            answer_stream = _fast_stream
+            answer_stream = _scrub_stream(_fast_stream)
         elif final_answer:
             if len(final_answer) <= FACT_ANSWER_MAX_CHARS:
                 record(
@@ -3336,6 +3395,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
         )
+        try:
+            import turn_state as _ts
+
+            _ts.record(
+                owner=owner or "local",
+                session_id=session_id or "",
+                turn_id=turn_id or "",
+                status=state.get("status"),
+                steps=state.get("steps"),
+                tools=len(seen_calls),
+                elapsed_ms=int((time.time() - started) * 1000),
+                cold=bool(locals().get("_cold_now")),
+                tired=bool(locals().get("_self_tired")),
+                consistency=state.get("consistency") or [],
+            )
+        except Exception as _exc_ts:
+            get_logger().debug("turn_state 写入失败（忽略）：%s", _exc_ts)
         # ---- 输出后处理 ----
         # 只有"必须改写整段"的场景才缓存全文；其余情况保持流式，边收边吐。
         _lyric_q = bool(task) and any(
@@ -3354,6 +3430,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
         _need_buffer = bool(_guest_flag or _in_group or _pol or _promise_trim_needed or _lyric_q or _lore_q)
 
+        # 一致性守卫只在"有风险"的轮次强制缓冲：
+        # 冷/倦/拒绝/称呼/禁词 —— 这些正是润色可能改软、改甜、改口的地方。
+        # 普通直发轮次没有第二遍改写，不需要为它牺牲流式。
+        _draft_text = str(locals().get("final_answer") or "")
+        _consistency_risky = bool(
+            # 只要这一轮可能走第二遍润色，就必须缓冲后过守卫
+            locals().get("_tools_used")
+            or locals().get("_must_rewrite")
+            or locals().get("_cold_now")
+            or locals().get("_self_tired")
+            or locals().get("_title_asked")
+            or any(w in _draft_text for w in ("不聊", "不接", "不答应", "不想说", "这个不"))
+            or any(w in _draft_text for w in ("专属", "灵魂伴侣", "主人"))
+        )
+
         if _emo_ctx:
             try:
                 _cur_emo = "".join(str(x) for x in answer_stream)
@@ -3361,7 +3452,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-        if not _need_buffer:
+        if not _need_buffer and not _consistency_risky:
             # 只做"读"的副作用：记录本轮是否提了约定（不改文本、不影响延迟）
             def _after_stream(text: str) -> None:
                 try:
@@ -3438,6 +3529,32 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             import promise_limit as _pl3
 
             _ans_s = "".join(str(x) for x in answer_stream)
+            # 出口一致性：润色可能把拒绝改软、把冷改甜、把「伙伴」改成「专属」。
+            # 只做高置信的几条；命中就退回草稿（草稿的事实和立场更稳）。
+            try:
+                import consistency as _cons
+
+                _fixed, _viol = _cons.apply(
+                    final_answer,
+                    _ans_s,
+                    cold=bool(locals().get("_cold_now")),
+                    tired=bool(locals().get("_self_tired")),
+                )
+                if _viol:
+                    record({"event": "consistency_fallback", "rules": _viol})
+                    state["consistency"] = _viol
+                    _ans_s = _fixed
+            except Exception as _exc_cons:
+                get_logger().debug("一致性检查失败（放行）：%s", _exc_cons)
+            # 关系：这轮她真的拒了称呼 → 记成 refused，下一轮还记得（不用模型自报）
+            try:
+                import relationship as _rel2
+
+                _title2 = _rel2.observe_title(owner or "local", task_full)
+                if _title2 and _rel2.looks_like_refusal(_ans_s):
+                    _rel2.mark_refused(owner or "local", _title2)
+            except Exception as _exc_rel2:
+                get_logger().debug("关系拒绝记录失败（忽略）：%s", _exc_rel2)
             answer_stream = _single_stream(_ans_s)
             if _ans_s and (_pl3.is_explicit(task) is False) and any(
                 k in _ans_s for k in ("答应过", "上次说", "欠你", "小时候的事", "说好要")
