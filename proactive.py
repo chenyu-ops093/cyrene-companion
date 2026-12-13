@@ -221,6 +221,12 @@ def send(owner: str, reason: str, now: datetime | None = None, detail: dict | No
             session_id, "assistant", text, turn_id=turn_id, created_at=created_at
         )
         store.set_meta(f"proactive_last:{owner}", now.isoformat())
+        try:
+            import deliberate as _dl
+
+            _dl.mark_sent(owner, reason, now=now)
+        except Exception:
+            pass
         # 她自己主动说的这句也要进长期记忆 ——
         # 原来只进对话、不进记忆库，于是隔一天问她"你上次说的那句"，她真的想不起来。
         try:
@@ -255,24 +261,55 @@ def send(owner: str, reason: str, now: datetime | None = None, detail: dict | No
 
 
 def check(owner: str, now: datetime | None = None) -> dict:
-    """给客户端用：该发的就发，然后把结果告诉它。"""
-    decision = decide(owner, now=now)
-    if not decision.get("send"):
-        return {"sent": False, "reason": decision.get("reason")}
-    return send(owner, decision["reason"], now=now, detail=decision.get("milestone"))
+    """给客户端用：该发的就发，然后把结果告诉它。
+
+    判断统一交给 deliberate：桌面托盘和小程序用同一套「说/等/沉默」，
+    不会再出现两套时钟各发各的。
+    """
+    try:
+        import deliberate as _dl
+
+        decision = _dl.decide(owner, now=now)
+    except Exception as exc:
+        _logger.warning("留言判断失败（忽略）：%s", exc)
+        return {"sent": False, "reason": "error", "error": str(exc)[:200]}
+    if decision.get("action") != "speak":
+        return {
+            "sent": False,
+            "reason": decision.get("reason"),
+            "action": decision.get("action"),
+            "until": decision.get("until"),
+        }
+    return send(
+        owner,
+        decision.get("reason"),
+        now=now,
+        detail=decision.get("detail"),
+    )
 
 
 def status(owner: str, now: datetime | None = None) -> dict:
-    """只看状态，不生成（调试/自检用）。"""
+    """只看状态，不生成（调试/自检/小程序用）。判断同样走 deliberate。"""
     now = now or datetime.now()
-    decision = decide(owner, now=now)
+    try:
+        import deliberate as _dl
+
+        d = _dl.status(owner, now)
+        action = d.get("action")
+        reason = d.get("reason")
+        until = d.get("until")
+        unanswered = d.get("unanswered")
+    except Exception:
+        action, reason, until, unanswered = "wait", "error", None, None
     last_sent = _last_sent(owner)
     last_active = _last_activity(owner)
     return {
         "enabled": enabled(owner),
-        "would_send": bool(decision.get("send")),
-        "reason": decision.get("reason"),
-        "milestone": decision.get("milestone"),
+        "would_send": action == "speak",
+        "action": action,
+        "reason": reason,
+        "until": until,
+        "unanswered": unanswered,
         "last_sent": last_sent.isoformat() if last_sent else None,
         "last_active": last_active.isoformat() if last_active else None,
         "now": now.isoformat(timespec="seconds"),

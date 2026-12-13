@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -20,6 +21,11 @@ from datetime import datetime
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="xilian_selfcheck_"))
+# 关系状态也指向临时目录：自检用到的 sc-* owner 不该写进真实文件
+os.environ["XILIAN_RELATIONSHIP_STATE"] = str(TMP / "relationship_state.json")
+os.environ["XILIAN_TURN_STATE"] = str(TMP / "turn_state.jsonl")
+# 自检离线：不要为了「注入去重」去下载 fastembed 模型
+os.environ["XILIAN_NO_EMBED"] = "1"
 
 import config  # noqa: E402
 
@@ -1266,7 +1272,7 @@ def _():
         _sid = _store.create_session(title="自检-主动关心", owner="local")
         _store.add_message(_sid, "user", "在忙", created_at="2026-10-19 10:00:00")
 
-        # 深夜 2 点：不在 9~23 点窗口内
+        # 深夜 2 点：不在 6~24 点窗口内
         reason, info = _c.decide(now=datetime(2026, 10, 19, 2, 0))
         assert reason is None and "不在" in info["why"], info
 

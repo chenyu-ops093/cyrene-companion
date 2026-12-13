@@ -84,6 +84,27 @@ def fallback_danger(text: str) -> bool:
     return bool(s and _DANGER.search(s))
 
 
+def classify(text: str) -> str:
+    """三档判定：danger / risk / ""（不管）。
+
+    和 fallback_danger 的分工：
+    - danger 只认"明确在做/已经做"，不看语境也成立 → 硬拦；
+    - risk 只认"念头"，且先排除想念（想死你啦）、虚构/他人/玩笑（电影里、朋友说）→ 交给模型接。
+
+    词表只是兜底；模型在决策 JSON 里报了 safety.level 时，以模型为准。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    if _DANGER.search(s):
+        return "danger"
+    if _MISSING.search(s) or _OTHER.search(s):
+        return ""
+    if _RISK.search(s):
+        return "risk"
+    return ""
+
+
 def resolve(decision) -> str:
     """从她的决策 JSON 里取 safety.level：calm / worry / danger。"""
     try:

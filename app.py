@@ -1061,6 +1061,48 @@ with st.sidebar:
                     st.caption(f"命中：对话 {hit['memory_hits']} 条 / 设定 {hit['lore_hits']} 段")
                     text = (hit.get("memory") or "") + (hit.get("lore") or "")
                     st.text(text.strip() or "没有找到相关记忆呢……")
+
+                st.divider()
+                st.markdown("**记忆管理**")
+                st.caption("这里只列长期对话记忆（向量库）；「关于你的事实」在「她记得的事」里删。")
+                try:
+                    import memory_admin as _ma
+
+                    _mems = _ma.list_memories("local", limit=10)
+                    for _m in _mems:
+                        _c1, _c2 = st.columns([6, 1])
+                        _c1.caption(
+                            f"{str(_m.get('ts') or '')[:10]} · {str(_m.get('text') or '')[:90]}"
+                        )
+                        if _c2.button("删", key=f"delmem_{_m['id']}"):
+                            if _ma.delete_memory(str(_m["id"]), "local"):
+                                st.toast("这条记忆删掉了")
+                                st.rerun()
+                    if not _mems:
+                        st.caption("还没有长期记忆。")
+                except Exception as _exc:
+                    st.caption(f"读取记忆失败：{_exc}")
+
+                _wipe_ok = st.checkbox(
+                    "我确认清空长期记忆（向量 + 关于你的事实，会先备份）",
+                    key="wipe_mem_ok",
+                )
+                if st.button(
+                    "🧹 清空长期记忆",
+                    key="btn_wipe_mem",
+                    disabled=not _wipe_ok,
+                    **wide(),
+                ):
+                    try:
+                        _res = _ma.wipe("local")
+                        st.toast(
+                            f"清空完成：记忆 {_res['memories']} 条、事实 {_res['facts']} 条、"
+                            f"候选 {_res.get('candidates', 0)} 条"
+                        )
+                        st.caption(f"备份：{_res['backup']}")
+                        st.rerun()
+                    except Exception as _exc:
+                        st.error(f"清空失败：{_exc}")
             else:
                 st.warning("向量库暂时不可用，长期记忆这轮没生效。")
                 st.caption(str(counts.get("error") or ""))
@@ -1071,6 +1113,29 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
     # ---------------- 我的资料（称呼 / 生日 / 城市 / 时区 / 自我介绍） ----------------
+    with st.expander("你们的关系", expanded=False):
+        try:
+            import relationship as _rel
+
+            _st = _rel.status("local")
+            st.markdown(
+                f"**{_st['stage_cn']}** · 从 {_st['since']} 起（{_st['days']} 天）"
+            )
+            st.caption(f"她叫你「{_st['she_calls_him']}」；你叫她「{_st['he_calls_her']}」")
+            if _st["pending"]:
+                st.caption("他提过、她还没答应的称呼：" + "、".join(_st["pending"]))
+            if _st["refused"]:
+                st.caption("她已经拒过的称呼：" + "、".join(_st["refused"]))
+            if _st["evidence"]:
+                with st.expander("最近的关系记录"):
+                    for _e in reversed(_st["evidence"]):
+                        st.caption(
+                            f"{_e.get('at', '')} · {_e.get('kind', '')} · {_e.get('quote', '')}"
+                        )
+            st.caption("关系是慢变的：阶段只升不降、一次一级；这里只读。")
+        except Exception as _exc:
+            st.caption(f"关系状态暂时读不到：{_exc}")
+
     with st.expander("我的资料", expanded=False):
         _pf = user_profile.load()
         st.caption("这些只存在本机；她会用它们称呼你、判断城市和时间。")
@@ -1283,9 +1348,11 @@ with st.sidebar:
                     _companion.set_enabled(_care_on)
                 _state = _companion.load_state()
                 _last = _state.get("last_care_at") or "还没主动说过话"
+                _pol = _companion.policy()
                 st.caption(
                     f"上次主动：{_last} · 今天 {_state.get('count_' + _companion._now().date().isoformat(), 0)} 次"
-                    "（默认 9:00~23:00，每天最多 2 次，间隔至少 4 小时）"
+                    f"（{_pol['start_hour']}:00~{_pol['end_hour']}:00，每天最多 {_pol['max_per_day']} 次，"
+                    f"间隔至少 {int(_pol['cooldown_minutes']) // 60} 小时）"
                 )
                 _col_a, _col_b = st.columns(2)
                 if _col_a.button("💌 现在说一句", key="btn_care_now", **wide()):
@@ -1306,6 +1373,30 @@ with st.sidebar:
                         st.error(_res.get("info", {}).get("why") or "这次没说成")
             except Exception as _exc:
                 st.caption(f"主动关心暂不可用：{_exc}")
+
+            # ---------------- 使用与休息 ----------------
+            st.divider()
+            st.markdown("**🕯 使用与休息**")
+            try:
+                import deliberate as _dl
+                import usage as _usage
+
+                _us = _usage.status("local")
+                st.caption(f"今天聊了 {_us['minutes']} 分钟 · 你说了 {_us['count']} 句")
+                _ds = _dl.status("local")
+                if _ds.get("mute_until"):
+                    st.caption(f"今晚不打扰到 {_ds['mute_until']}（到点自动解除）")
+                _m1, _m2 = st.columns(2)
+                if _m1.button("🌙 今晚不打扰（10 小时）", key="btn_mute_night", **wide()):
+                    _dl.mute("local", 10)
+                    st.toast("到明早之前她不会主动开口")
+                    st.rerun()
+                if _m2.button("取消静音", key="btn_unmute", **wide()):
+                    _dl.unmute("local")
+                    st.toast("已取消静音")
+                    st.rerun()
+            except Exception as _exc:
+                st.caption(f"使用状态暂时读不到：{_exc}")
 
             # ---------------- 声音来源 ----------------
             st.markdown("**🔊 她的声音**")
@@ -1737,6 +1828,12 @@ if prompt:
         session_id, "user", display_text, turn_id=turn_id, image_url=image_url_for_history or None
     )
     store.auto_title(session_id, display_text)
+    try:
+        import usage as _usage
+
+        _usage.note("local")
+    except Exception:
+        pass
 
     with st.chat_message("user", avatar=avatar_for("user")):
         if image_url_for_history:
@@ -1877,7 +1974,7 @@ if prompt:
                     try:
                         import self_memory as _sm2
 
-                        _c = _sm2.maybe_extract(_u, _a, session_id=_sid)
+                        _c = _sm2.maybe_extract(_u, _a, session_id=_sid, owner="local")
                         if _c:
                             config.get_logger().info("记住她自己说的：%s", _c.get("text"))
                             trace_log.log_event(

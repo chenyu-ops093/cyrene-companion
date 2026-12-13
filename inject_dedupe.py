@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from pathlib import Path
 
@@ -32,6 +33,9 @@ THRESHOLD = 0.92
 def _embed(texts: list[str]) -> list[list[float]] | None:
     if not texts:
         return []
+    # 测试/离线：不要为了去重去下载 fastembed 模型（会卡住整个发布门）
+    if os.getenv("XILIAN_NO_EMBED", "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
     try:
         from zh_embedding import ZhEmbeddingFunction
 
@@ -69,9 +73,14 @@ def pick(items: list[dict], ttl_hours: float = TTL_HOURS, threshold: float = THR
 
     vecs = _embed(cands + recent_texts)
     if vecs is None:
-        # embedding 不可用：退回"完全相同的字符串"去重
+        # embedding 不可用：退回"完全相同的字符串"去重（候选之间也要去）
         seen = set(recent_texts)
-        out = [c for c in cands if c not in seen]
+        out = []
+        for c in cands:
+            if c in seen:
+                continue
+            out.append(c)
+            seen.add(c)
     else:
         cand_vecs = vecs[: len(cands)]
         recent_vecs = vecs[len(cands):]

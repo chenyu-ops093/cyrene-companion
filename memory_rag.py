@@ -15,12 +15,32 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import os
 import re
 import threading
 import time
 
 import config
 from text_utils import strip_thinking
+
+# 近记忆轻微优先：只在距离接近时起作用（最多 +0.06），不会压过相关性
+_RECENCY_ON = os.getenv("XILIAN_MEMORY_RECENCY", "1").strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
+
+
+def _recency_penalty(meta: dict | None) -> float:
+    """越旧越大（0~0.06）；没有时间戳的老条目不加权。"""
+    ts = str((meta or {}).get("ts") or "")[:10]
+    try:
+        day = datetime.date.fromisoformat(ts)
+        months = max(0.0, (datetime.date.today() - day).days / 30.0)
+        return min(0.06, 0.01 * months)
+    except Exception:
+        return 0.0
 
 try:  # 云端/小程序部署可以完全不装 chromadb（XILIAN_LONG_TERM_MEMORY=0）
     import chromadb
@@ -301,7 +321,10 @@ class MemoryRAG:
             if not user_text or not ai_text:
                 return False
 
-            content = f"伙伴：{user_text}\n昔涟：{ai_text}"
+            now = datetime.datetime.now()
+            day = now.strftime("%Y-%m-%d")
+            # 情节要带「哪天」：以后检索回来，日期是事件的锚，不是写入的副产品
+            content = f"[{day}] 伙伴：{user_text}\n昔涟：{ai_text}"
             doc_id = "mem_" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:24]
 
             existing = self.collection.get(ids=[doc_id])
@@ -312,7 +335,8 @@ class MemoryRAG:
 
             metadata = {
                 "type": "chat",
-                "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "day": day,
+                "ts": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "user": user_text[:200],
                 "owner": owner,
                 # —— 记忆质量字段（2026-12-10 加）——
@@ -440,6 +464,13 @@ class MemoryRAG:
             except Exception:
                 pass
             pairs = [(d, float(dist)) for d, dist in zip(docs, dists) if d]
+            # 近记忆轻微优先：两条距离只差一点点时，先给新的那条（旧事压新事是实测问题）
+            if lexical_gate and _RECENCY_ON and metas and len(metas) == len(pairs):
+                _ranked = sorted(
+                    zip(pairs, metas),
+                    key=lambda x: float(x[0][1]) + _recency_penalty(x[1]),
+                )
+                pairs = [p for p, _ in _ranked]
 
             # 三档判据：
             # 1) 距离很近（<=0.95）→ 直接收
@@ -746,6 +777,38 @@ class MemoryRAG:
                     "ts": meta.get("ts"),
                     "session_id": meta.get("session_id"),
                     "owner": meta.get("owner", "local"),
+                    "user": meta.get("user", ""),
+                }
+            )
+        return out
+
+    def list_owned(self, owner: str = "local", limit: int = 50, offset: int = 0) -> list[dict]:
+        """只列这个 owner 的记忆（local 也不混进群友/访客的）。管理界面用。"""
+        if self.collection is None or not config.long_term_memory_enabled():
+            return []
+        try:
+            data = self.collection.get(
+                include=["metadatas", "documents"],
+                where={"owner": owner or "local"},
+                limit=max(1, min(int(limit or 50), 200)),
+                offset=max(0, int(offset or 0)),
+            )
+        except Exception as exc:
+            config.get_logger().warning("列出记忆失败：%s", exc)
+            return []
+
+        out = []
+        for doc_id, meta, doc in zip(
+            data.get("ids") or [], data.get("metadatas") or [], data.get("documents") or []
+        ):
+            meta = meta or {}
+            out.append(
+                {
+                    "id": doc_id,
+                    "text": doc or "",
+                    "ts": meta.get("ts"),
+                    "session_id": meta.get("session_id"),
+                    "owner": meta.get("owner", owner or "local"),
                     "user": meta.get("user", ""),
                 }
             )

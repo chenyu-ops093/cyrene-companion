@@ -152,6 +152,17 @@ def model_name() -> str:
     return env("MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 
 
+def reply_model() -> str:
+    """她开口说话用的模型（可以和内部判断用的不是同一个）。
+
+    2026-12-12 加：deepseek-v4-pro 是推理模型，小 max_tokens 的调用会先把预算
+    花在思考上、正文返回空（实测 max_tokens=20/80 都是空）。所以内部那些
+    「判断一句 / 抽一条事实」的小调用留在 MODEL（flash），只有真正生成她的话
+    的那两次调用走 XILIAN_REPLY_MODEL（默认跟 MODEL 一样，不设就不变）。
+    """
+    return env("XILIAN_REPLY_MODEL", model_name()) or model_name()
+
+
 def weather_host() -> str:
     return (env("QWEATHER_API_HOST", DEFAULT_WEATHER_HOST) or DEFAULT_WEATHER_HOST).rstrip("/")
 

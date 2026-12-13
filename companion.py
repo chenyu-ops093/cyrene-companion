@@ -2,7 +2,7 @@
 
 设计要点
 - **只读判断 + 少量写入**：判断依赖"最后一次用户消息时间"，写入只有一条 assistant 消息和一份状态文件
-- **不打扰**：时间窗口（默认 9:00~23:00）、每天上限（默认 2 次）、冷却（默认 4 小时）、久未说话阈值（默认 3 小时）
+- **不打扰**：时间窗口（默认 6:00~24:00）、每天上限（默认 3 次）、冷却（默认 3 小时）、久未说话阈值（默认 3 小时）
 - **不联网也能跑**：模型不可用时用兜底句子，绝不抛异常
 - **调用方负责通知**（托盘传 notify 回调），这样没有托盘时也能静默工作
 
@@ -53,6 +53,22 @@ def _cfg(name: str):
     return getattr(config, f"COMPANION_{name.upper()}", DEFAULTS[name])
 
 
+def policy() -> dict:
+    """当前生效的主动策略。给 UI / 文档用，避免各处再写死另一套数字。"""
+    return {
+        k: _cfg(k)
+        for k in (
+            "start_hour",
+            "end_hour",
+            "max_per_day",
+            "cooldown_minutes",
+            "idle_minutes",
+            "morning_hour",
+            "night_hour",
+        )
+    }
+
+
 def _now() -> datetime:
     return datetime.now()
 
@@ -84,7 +100,8 @@ def _parse_dt(value: str | None) -> datetime | None:
 def latest_session_id(owner: str = OWNER) -> str:
     """最近的会话（她主动说话就发到这个会话里）。"""
     try:
-        sessions = session_store.store.list_sessions(owner)
+        # 注意：list_sessions 的第一个位置参数是 include_archived，owner 要用关键字
+        sessions = session_store.store.list_sessions(owner=owner, limit=1)
         if sessions:
             return str(sessions[0].get("id") or "")
     except Exception:
@@ -448,18 +465,54 @@ def deliver(reason: str, text: str, owner: str = OWNER, session_id: str | None =
         return state
 
     bump_state(_mark)   # 加锁读-改-写：并发也不会少记一次
+    try:
+        import deliberate as _dl
+
+        _dl.mark_sent(owner, reason, now=now)
+    except Exception:
+        pass
 
     return {"ok": bool(rowid), "message_id": rowid, "session_id": session_id, "reason": reason, "text": text}
 
 
 def tick(notify=None, owner: str = OWNER, now: datetime | None = None, force: str | None = None) -> dict:
-    """调度器每 N 分钟调用一次。force 可以强制发某一种（测试用）。"""
-    reason, info = decide(owner, now)
+    """调度器每 N 分钟调用一次。force 可以强制发某一种（测试/手动用）。
+
+    正常路径先问 deliberate：说 / 等 / 沉默。它说不发，就真的不发。
+    """
     if force:
         reason = force
-        info["why"] = f"手动触发（{force}）"
+        info = {"action": "speak", "why": f"手动触发（{force}）"}
+    else:
+        try:
+            import deliberate as _dl
+
+            decision = _dl.decide(owner, now)
+        except Exception as exc:
+            return {"sent": False, "info": {"action": "silence", "why": f"判断失败：{exc}"}}
+        if decision.get("action") != "speak":
+            return {"sent": False, "info": decision}
+        reason = decision.get("reason")
+        info = decision
+
     if not reason:
         return {"sent": False, "info": info}
+
+    # 纪念日的文案在 proactive 里（会带「今天是什么日子、多少天」）；
+    # companion.compose 只认 morning/night/missing，别让它退化成泛泛一句。
+    if reason == "milestone":
+        try:
+            import proactive as _pro
+
+            res = _pro.send(owner, "milestone", now=now, detail=(info or {}).get("detail"))
+            if res.get("sent") and callable(notify):
+                try:
+                    notify(res.get("text") or "")
+                except Exception:
+                    pass
+            return {"sent": bool(res.get("sent")), "info": info, **res}
+        except Exception as exc:
+            return {"sent": False, "info": {**(info or {}), "why": f"纪念日发送失败：{exc}"}}
 
     text = compose(reason, owner)
     result = deliver(reason, text, owner, info.get("session"))

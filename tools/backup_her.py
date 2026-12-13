@@ -55,6 +55,7 @@ JSON_GLOBS = [
     "fortunes.json",
     "promise_mentions.json",
     "shape_state.json",
+    "relationship_state.json",
     "ontology_state.json",
     "crisis_state.json",
     "cold_mood.json",

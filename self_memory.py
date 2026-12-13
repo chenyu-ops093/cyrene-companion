@@ -17,7 +17,7 @@ import json_store
 import json
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import config
@@ -30,6 +30,27 @@ TRIGGERS = (
     "喜欢", "不喜欢", "讨厌", "想要", "想给你", "特别想", "舍不得",
 )
 KINDS = ("promise", "preference", "wish", "dislike", "interest")
+# 卡片不是永久的：偏好可以留久一点，答应过的事和一时兴起的念头会过期。
+TTL_DAYS = {"preference": 365, "dislike": 365, "promise": 30, "wish": 60, "interest": 60}
+
+
+def _expires(kind: str, day: date | None = None) -> str:
+    base = day or date.today()
+    return (base + timedelta(days=int(TTL_DAYS.get(kind, 180)))).isoformat()
+
+
+def _expired(meta: dict | None, today: date | None = None) -> bool:
+    exp = str((meta or {}).get("expires_at") or "")[:10]
+    if not exp:
+        return False
+    return exp < (today or date.today()).isoformat()
+
+
+def _owner_ok(meta: dict | None, owner: str) -> bool:
+    """老卡片没有 owner：只让 local 看，避免群友/访客串味。"""
+    m = str((meta or {}).get("owner") or "")
+    owner = owner or "local"
+    return m == owner or (not m and owner == "local")
 
 PROMPT = """下面是你（昔涟）刚刚对伙伴说的一句话：
 
@@ -99,7 +120,9 @@ def drop_card(text: str) -> None:
     _save_extra(data)
 
 
-def maybe_extract(user_text: str, answer: str, session_id: str | None = None) -> dict | None:
+def maybe_extract(
+    user_text: str, answer: str, session_id: str | None = None, owner: str = "local"
+) -> dict | None:
     """试着记一条"关于她自己"的东西；成功返回卡片，失败/不值得返回 None。"""
     answer = (answer or "").strip()
     if len(answer) < 12:
@@ -142,16 +165,31 @@ def maybe_extract(user_text: str, answer: str, session_id: str | None = None) ->
 
     try:
         col = _coll()
-        # 去重：已有卡片包含/被包含就跳过
-        existing = [str(d or "") for d in ((col.get(include=["documents"]) or {}).get("documents") or [])]
-        for old in existing:
-            a, b = _norm(old), _norm(text)
+        # 去重只跟同一个人的卡片比（不然群友一句相似的话会把你的卡挡住）
+        existing = list(
+            zip(
+                (got := col.get(include=["documents", "metadatas"]) or {}).get("documents") or [],
+                got.get("metadatas") or [],
+            )
+        )
+        for old, old_meta in existing:
+            if not _owner_ok(old_meta, owner):
+                continue
+            a, b = _norm(str(old or "")), _norm(text)
             if a and (a == b or a in b or b in a) and len(b) >= 4:
                 return None
         col.add(
             ids=[f"self_{int(time.time() * 1000)}"],
             documents=[text],
-            metadatas=[{"kind": kind, "day": date.today().isoformat(), "session": str(session_id or "")[:40]}],
+            metadatas=[
+                {
+                    "kind": kind,
+                    "day": date.today().isoformat(),
+                    "session": str(session_id or "")[:40],
+                    "owner": owner or "local",
+                    "expires_at": _expires(kind),
+                }
+            ],
         )
     except Exception:
         return None
@@ -168,8 +206,8 @@ def maybe_extract(user_text: str, answer: str, session_id: str | None = None) ->
     return {"text": text, "kind": kind}
 
 
-def cards(n: int = 3) -> list[str]:
-    """最近 n 条（跳过被丢弃的）。"""
+def cards(n: int = 3, owner: str = "local") -> list[str]:
+    """最近 n 条（跳过被丢弃的、过期的、别人的）。"""
     try:
         col = _coll()
         got = col.get(include=["documents", "metadatas"])
@@ -179,6 +217,8 @@ def cards(n: int = 3) -> list[str]:
     dropped = set(_load_extra().get("dropped") or [])
     out: list[str] = []
     for doc, meta in reversed(docs):
+        if _expired(meta) or not _owner_ok(meta, owner):
+            continue
         text = str(doc or "").strip()
         if not text or _norm(text)[:80] in dropped:
             continue
@@ -188,7 +228,7 @@ def cards(n: int = 3) -> list[str]:
     return out
 
 
-def _cards_with_kind(n: int = 6) -> list[tuple[str, str]]:
+def _cards_with_kind(n: int = 6, owner: str = "local") -> list[tuple[str, str]]:
     try:
         col = _coll()
         got = col.get(include=["documents", "metadatas"])
@@ -198,6 +238,8 @@ def _cards_with_kind(n: int = 6) -> list[tuple[str, str]]:
     dropped = set(_load_extra().get("dropped") or [])
     out: list[tuple[str, str]] = []
     for doc, meta in reversed(docs):
+        if _expired(meta) or not _owner_ok(meta, owner):
+            continue
         text = _strip_codes(str(doc or "")).strip()
         if not text or _norm(text)[:80] in dropped:
             continue
@@ -207,9 +249,9 @@ def _cards_with_kind(n: int = 6) -> list[tuple[str, str]]:
     return out
 
 
-def render(n: int = 6) -> str:
+def render(n: int = 6, owner: str = "local") -> str:
     """按类型分组注入，且每轮去重（最近 3 小时注入过的不再重复）。"""
-    rows = _cards_with_kind(n * 3)
+    rows = _cards_with_kind(n * 3, owner)
     if not rows:
         return ""
     try:
@@ -272,7 +314,9 @@ INTEREST_PROMPT = """你刚读完一段内容，留下了这段笔记：
 """
 
 
-def maybe_extract_interest(note: str, source: str = "", session_id: str | None = None) -> dict | None:
+def maybe_extract_interest(
+    note: str, source: str = "", session_id: str | None = None, owner: str = "local"
+) -> dict | None:
     """从她刚写的读书/阅读笔记里，抽一条"她由此生出的兴趣"。"""
     note = (note or "").strip()
     if len(note) < 20:
@@ -313,9 +357,12 @@ def maybe_extract_interest(note: str, source: str = "", session_id: str | None =
 
     try:
         col = _coll()
-        existing = [str(d or "") for d in ((col.get(include=["documents"]) or {}).get("documents") or [])]
-        for old in existing:
-            a, b = _norm(old), _norm(text)
+        got = col.get(include=["documents", "metadatas"]) or {}
+        existing = list(zip(got.get("documents") or [], got.get("metadatas") or []))
+        for old, old_meta in existing:
+            if not _owner_ok(old_meta, owner):
+                continue
+            a, b = _norm(str(old or "")), _norm(text)
             if a and (a == b or a in b or b in a) and len(b) >= 4:
                 return None
         col.add(
@@ -328,6 +375,8 @@ def maybe_extract_interest(note: str, source: str = "", session_id: str | None =
                     "source": str(source)[:60],
                     "day": date.today().isoformat(),
                     "session": str(session_id or "")[:40],
+                    "owner": owner or "local",
+                    "expires_at": _expires("interest"),
                 }
             ],
         )

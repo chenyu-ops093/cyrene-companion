@@ -196,6 +196,12 @@ def stream_turn(
                 image_url=image_url,
             )
             store.auto_title(session_id, prompt)
+            try:
+                import usage as _usage
+
+                _usage.note(owner or "local")
+            except Exception:
+                pass
         except Exception as exc:
             config.get_logger().warning("写入用户消息失败：%s", exc)
 

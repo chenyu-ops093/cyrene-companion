@@ -23,6 +23,16 @@ def _fmt_day(ts) -> str:
     return s[:10] if len(s) >= 10 else s
 
 
+def _dbg(msg: str, *args) -> None:
+    """工具里的失败不该出声，但也不该完全看不见——进 debug 日志。"""
+    try:
+        import config
+
+        config.get_logger().debug(msg, *args)
+    except Exception:
+        pass
+
+
 def recall_memory(query: str = "", days: int = 0) -> dict:
     """翻记忆：按 query 找相关的旧事。返回若干条带日期的片段。"""
     q = str(query or "").strip()
@@ -47,8 +57,8 @@ def recall_memory(query: str = "", days: int = 0) -> dict:
         mem = str((res or {}).get("memory") or "").strip()
         if mem:
             items.append({"from": "记忆", "text": mem[:1200]})
-    except Exception:
-        pass
+    except Exception as exc:
+        _dbg("recall_tool.memory: %s", exc)
 
     # 2) 事实
     try:
@@ -61,21 +71,21 @@ def recall_memory(query: str = "", days: int = 0) -> dict:
                 items.append(
                     {"from": "事实", "when": _fmt_day(f.get("updated_at")), "text": f"{k}：{v}"}
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        _dbg("recall_tool.facts: %s", exc)
 
     # 3) 摘要
     try:
         from session_store import store
 
-        for s in (store.get_recent_summaries(limit=8) or []):
+        for s in (store.list_recent_summaries(_owner(), limit=8) or []):
             txt = str(s.get("text") or "")
             if not q or any(ch in txt for ch in q[:4]):
                 items.append(
                     {"from": "摘要", "when": _fmt_day(s.get("created_at")), "text": txt[:400]}
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        _dbg("recall_tool.summaries: %s", exc)
 
     # 4) 她的日记
     try:
@@ -84,8 +94,8 @@ def recall_memory(query: str = "", days: int = 0) -> dict:
         for d in (_diary.recent_summary(_owner(), n=6) and [{"text": _diary.recent_summary(_owner(), n=6)}]) or []:
             if d.get("text"):
                 items.append({"from": "日记", "text": str(d["text"])[:600]})
-    except Exception:
-        pass
+    except Exception as exc:
+        _dbg("recall_tool.diary: %s", exc)
 
     # 5) 收藏
     try:
@@ -101,8 +111,8 @@ def recall_memory(query: str = "", days: int = 0) -> dict:
                         "text": txt[:160],
                     }
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        _dbg("recall_tool.favorites: %s", exc)
 
     if not items:
         return {

@@ -219,6 +219,9 @@ def _make_client() -> OpenAI | None:
 
 client = _make_client()
 MODEL = config.model_name()
+# 她开口说话用的模型：内部判断仍用 MODEL（快、便宜），生成她的话那两次走这个。
+# 2026-12-12：换成推理模型时，小 max_tokens 的内部调用会返回空，所以必须分开。
+REPLY_MODEL = config.reply_model()
 
 # ================= 基础工具区（已拆到 simple_agent/tools.py） =================
 # 工具函数、参数模型、TOOLS 表、run_tool 都在 .tools 里；
@@ -435,8 +438,11 @@ def self_think_gate(task: str, image: str | None = None) -> tuple[bool, str]:
         return False, "判断失败，先不想"
 
 
-def _chat_json(prompt: str, image: str | None = None, think: bool = False):
-    """调用模型并解析出 JSON 对象，返回 (对象, 实际 token 数或 None)。"""
+def _chat_json(prompt: str, image: str | None = None, think: bool = False, model: str | None = None):
+    """调用模型并解析出 JSON 对象，返回 (对象, 实际 token 数或 None)。
+
+    model：不传就用 MODEL（内部判断）；react 生成她的话那一步传 REPLY_MODEL。
+    """
     if client is None:
         raise RuntimeError("没有可用的模型客户端，请先在 .env 里配置 API Key")
     extra = _think_extra(think)
@@ -451,9 +457,10 @@ def _chat_json(prompt: str, image: str | None = None, think: bool = False):
         _base = ""
     _json_mode = any(k in _base for k in ("deepseek", "openai", "moonshot", "dashscope"))
     _kw = {"response_format": {"type": "json_object"}} if _json_mode else {}
+    _use = model or MODEL
     try:
         resp = client.chat.completions.create(
-            model=MODEL,
+            model=_use,
             messages=_messages_for(prompt, image),
             temperature=0,
             # 思考与否由她自己决定（见 self_think_gate）
@@ -463,7 +470,7 @@ def _chat_json(prompt: str, image: str | None = None, think: bool = False):
     except Exception as _exc:
         if _kw and "json" in str(_exc).lower():
             resp = client.chat.completions.create(
-                model=MODEL,
+                model=_use,
                 messages=_messages_for(prompt, image),
                 temperature=0,
                 extra_body=extra,
@@ -1080,7 +1087,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         for _attempt in range(2):
             try:
                 _resp = client.chat.completions.create(
-                    model=MODEL,
+                    model=REPLY_MODEL,
                     messages=_messages_for(prompt, image),
                     temperature=0.4,
                     stream=True,
@@ -1116,7 +1123,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             emit({"event": "empty_retry", "think": True})
             try:
                 _resp2 = client.chat.completions.create(
-                    model=MODEL,
+                    model=REPLY_MODEL,
                     messages=_messages_for(prompt, image),
                     temperature=0.4,
                     stream=True,
@@ -2108,19 +2115,34 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     "把话题收在\"这篇文章讲了什么、你读到什么\"上。"
                 )
 
-            # 情绪支持：先接住，再说话
-            _emo_ctx = bool(task) and any(w in task for w in _EMOTION_WORDS)
+            # 情绪支持：先看见他最近的情绪，再说话
+            _emo_recent = ""
+            try:
+                _users = [
+                    str(m.get("content") or "")
+                    for m in (history or [])[-8:]
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ]
+                # history 可能已经把本轮落库：去掉和本轮重复的最后一条
+                if _users and _users[-1].strip() == str(task or "").strip():
+                    _users = _users[:-1]
+                _emo_recent = "".join(_users[-2:])
+            except Exception:
+                _emo_recent = ""
+            _emo_blob = str(task or "") + "\n" + _emo_recent
+            _emo_ctx = bool(_emo_blob.strip()) and any(w in _emo_blob for w in _EMOTION_WORDS)
             if _emo_ctx:
                 _task_for_prompt += (
-                    "\n\n【提示】伙伴这句话在难受，不是在提问。\n"
-                    "· 先回应情绪，2~3 句就够，别写长段落\n"
-                    "· 不要分析原因、不要给方案、不要说\"会好的/要加油/想开点\"\n"
+                    "\n\n【提示】伙伴最近这几句里带着情绪（不一定是这一句）。\n"
+                    "· 先说出你从他哪句话里听到的（那个词/那件事），再回应；不要只说\"你很难过\"\n"
+                    "· 2~3 句就够，别写长段落；不要分析原因、不要给方案、不要说\"会好的/要加油/想开点\"\n"
                     "· 要引具体的事，只许引 <partner_recent>（他自己做过的事）；"
                     "【绝不能】把你自己今天的事（三餐、读书、留苹果）说成伙伴做的\n"
                     "· 如果 <partner_recent> 里有合适的，就具体提一件（例如「你把报告写完了」），比空话有用\n"
                     "· 不要用「证据/证明」这类词，也别举事实去反驳他的感受\n"
                     "· 不要二选一问他「想让人家陪着，还是想说说」；换成陈述：「人家陪着你就好，不说也行。」\n"
                     "· 如果他卡在一件具体的事上，可以给一个具体的小样本（你自己会怎么做、或一件小事），但不替他下结论。\n"
+                    "· 如果他这一句已经转轻松了，不要硬把他拉回难过；可以轻轻带一句，或先陪他现在的轻松。\n"
                 )
 
             # 危机念头：给她怎么接的提示（不是固定台词）
@@ -2640,7 +2662,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             step_started = time.time()
 
             try:
-                decision, actual_tokens = _chat_json(prompt, image, think=_think)
+                decision, actual_tokens = _chat_json(prompt, image, think=_think, model=REPLY_MODEL)
             except Exception as first_error:
                 record(
                     {
@@ -2655,6 +2677,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         + "\n\n【重要】上一次的输出无法被解析。请只输出一个 JSON 对象，"
                         "不要任何解释、不要 markdown 代码块。",
                         image,
+                        model=REPLY_MODEL,
                     )
                     record({"step": step + 1, "event": "parse_retry_ok"})
                 except Exception as second_error:

@@ -48,12 +48,12 @@ PAIN_WORDS = ("疼", "痛", "酸", "不舒服", "伤", "看病", "医院", "医�
 
 REPLIES = {
     "insult": (
-        "这样的话人家不接啦。",
+        "这个不聊。",
         "今天不聊这个了，想聊别的就说呀。",
     ),
     "sexual": (
-        "这个人家不聊哦。",
-        "这话人家不接，换个话题吧。",
+        "这个不聊。",
+        "这个不聊，换个话题吧。",
     ),
     "repeat": (
         "这个不聊。",
@@ -111,15 +111,19 @@ def _apology(text: str) -> bool:
 
 
 def forgive(owner: str = "local") -> None:
-    """他道歉了 → 次数清零，别再拿第几次压他。"""
+    """他道歉了 → 次数清零，别再拿第几次压他；复读也从这一刻重新算。"""
     try:
         _store().set_meta(_SPICE_PREFIX + (owner or "local"), "{}")
+        _store().set_meta(
+            _FORGIVE_PREFIX + (owner or "local"),
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
     except Exception:
         pass
 
 
 def notice(owner: str = "local", text: str | None = None) -> str:
-    """给提示词的一段"他今天第几次说这类话了"。
+    """给提示词的一段“他又往那个方向说了”（按衰减后的分数分档）。
 
     - 第一次返回空串（等于什么都不加）
     - 传了 text 时，**只有这一轮本身也是"那种话"才注入**，
@@ -129,16 +133,14 @@ def notice(owner: str = "local", text: str | None = None) -> str:
     if recent(owner, 10) <= 0:
         return ""
     data = _load_count(owner)
-    try:
-        n = int(data.get("n") or 0)
-    except Exception:
-        n = 0
+    n = _decayed_score(data)
     lv = level(owner)
-    if lv <= 0 or n < 2:
+    if lv <= 0 or n < 1.5:
         return ""
     last = _parse_dt(data.get("last_at"))
     mins = int((datetime.now() - last).total_seconds() // 60) if last else 0
-    head = f"【这类话他今天第 {n} 次说了（最近一次 {mins} 分钟前）】"
+    when = "刚刚" if mins < 1 else f"{mins} 分钟前"
+    head = f"【他又往那个方向说了（上次是 {when}）】"
     if lv == 1:
         body = (
             "这轮**不要再顺着写内容**："
@@ -158,7 +160,7 @@ def notice(owner: str = "local", text: str | None = None) -> str:
             "不要哄、不要撒娇、不要解释、不要给任何替代方案；也**不许**说「拉黑」「不理你」这类威胁。"
             "被追问就重复同一句，不要变长。"
         )
-    tail = "不管第几次：别重复上一轮用过的拒绝句式，也别用「这个人家不聊哦」这种客服腔。"
+    tail = "不管哪一档：别重复上一轮用过的拒绝句式，也别用「这个人家不聊哦」这种客服腔。"
     return head + "\n" + body + "\n" + tail
 
 
@@ -216,6 +218,9 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
         return ""
     try:
         msgs = _store().get_messages(str(session_id), limit=16)
+        _forgive_at = _parse_dt(
+            _store().get_meta(_FORGIVE_PREFIX + (owner or "local"))
+        )
     except Exception:
         return ""
 
@@ -223,7 +228,12 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
 
     def _recent(m) -> bool:
         dt = _parse_dt(m.get("created_at"))
-        return dt is None or (now - dt).total_seconds() <= _REPEAT_WINDOW_MIN * 60
+        if dt is None:
+            return True
+        # 他道过歉 / 收回那句话之后，旧的复读不再算
+        if _forgive_at and dt <= _forgive_at:
+            return False
+        return (now - dt).total_seconds() <= _REPEAT_WINDOW_MIN * 60
 
     users = [m for m in msgs if m.get("role") == "user"]
     # chat_service / app.py 都是"先落库再调模型"，所以最后一条用户消息就是本轮，要剔掉
@@ -231,7 +241,15 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
         users = users[:-1]
     users = [m for m in users if _recent(m)][-8:]
     same = [m for m in users if _sim(t, _norm_text(m.get("content"))) >= _REPEAT_SIM]
-    n = len(same) + 1  # 算上本轮
+    # 复读也衰减：越旧的消息权重越低，到 60 分钟处降到 0
+    n = 1.0  # 算上本轮
+    for m in same:
+        dt = _parse_dt(m.get("created_at"))
+        if dt is None:
+            n += 1.0
+            continue
+        age = max(0.0, (now - dt).total_seconds() / 60.0)
+        n += max(0.0, 1.0 - age / _REPEAT_WINDOW_MIN)
     mins = 0
     if same:
         dt = _parse_dt(same[-1].get("created_at"))
@@ -251,8 +269,9 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
 
     bits = []
     if n >= 2:
-        head = f"【这类话他刚才已经问到第 {n} 次了（最近一次 {mins} 分钟前）】"
-        if n == 2:
+        when = "刚刚" if mins < 1 else f"{mins} 分钟前"
+        head = f"【这类话他刚才已经问过了（上次是 {when}）】"
+        if n < 2.5:
             body = "别把同样的一段内容再讲一遍：换个角度、或者只回一句短的。"
         else:
             body = (
@@ -260,10 +279,10 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
                 "然后顺着他真正想要的那句接。"
             )
         bits.append(head + "\n" + body)
-    if n >= 3:
+    if n >= 2.5:
         bits.append(
-            "他反复问同一件事，多半是有心事、或者只是想让你陪着——可以问一句"
-            "「是不是一个人待着有点闷？」"
+            "他反复问，多半不是要那个答案，是心里有别的事。先别顺着讲内容，停一下，"
+            "把话头轻轻放到他身上；不要用现成的关心句，也不要说教。"
         )
     if my_dup:
         bits.append(
@@ -274,7 +293,9 @@ def repeat_notice(session_id: str | None, task: str, owner: str = "local") -> st
 
 # ---------- 基础：计数存储 ----------
 _SPICE_PREFIX = "spice:"
-_FRESH_GAP_SECONDS = 6 * 3600
+_FORGIVE_PREFIX = "forgive:"
+_DECAY_PER_MIN = 0.05      # 约 20 分钟掉 1 点
+_MAX_SCORE = 6.0
 RECENT_MAX = 8
 CUTOFF_IN_WINDOW = 5      # 30 分钟内 5 次
 CUTOFF_TOTAL = 6          # 或者一天内 6 次
@@ -301,27 +322,38 @@ def _parse_dt(value) -> datetime | None:
         return None
 
 
-def tick(owner: str = "local", session_id: str | None = None) -> dict:
-    """记一次"他又往这个方向说了"，返回 {n, day, last_at, stamps}。
+def _decayed_score(data: dict) -> float:
+    """按上次记录的时间衰减：约 20 分钟掉 1 点。"""
+    try:
+        n = float(data.get("n") or 0)
+    except Exception:
+        n = 0.0
+    last = _parse_dt(data.get("last_at"))
+    if last:
+        mins = max(0.0, (datetime.now() - last).total_seconds() / 60.0)
+        n = max(0.0, n - mins * _DECAY_PER_MIN)
+    return round(n, 2)
 
-    同一天累加；跨天、或隔 6 小时以上，重新从 1 开始。
+
+def tick(owner: str = "local", session_id: str | None = None) -> dict:
+    """记一次“他又往这个方向说了”，返回 {n, day, last_at, stamps}。
+
+    计数按时间衰减（约 20 分钟掉 1 点）；跨天从 1 开始。
     """
     owner = owner or "local"
     now = datetime.now()
     today = now.date().isoformat()
     prev = _load_count(owner)
-    last = _parse_dt(prev.get("last_at"))
-    fresh = (
-        str(prev.get("day") or "") != today
-        or last is None
-        or (now - last).total_seconds() > _FRESH_GAP_SECONDS
-    )
-    n = 1 if fresh else int(prev.get("n") or 0) + 1
+    if str(prev.get("day") or "") != today:
+        score = 0.0
+    else:
+        score = _decayed_score(prev)
+    score = min(score + 1.0, _MAX_SCORE)
     stamps = list(prev.get("stamps") or [])
     stamps.append(now.strftime("%Y-%m-%d %H:%M:%S"))
     stamps = stamps[-RECENT_MAX:]
     rec = {
-        "n": n,
+        "n": round(score, 2),
         "day": today,
         "last_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "stamps": stamps,
@@ -338,16 +370,16 @@ def tick(owner: str = "local", session_id: str | None = None) -> dict:
 def level(owner: str = "local") -> int:
     """0 = 不提醒（第一次）；1 = 轻点；2 = 明确；3 = 最严。
 
-    第 1 次 0 · 第 2 次 1 · 第 3 次 2 · 第 4 次起 3
+    用衰减后的分数：1 次约 1 分，约 20 分钟掉 1 分。
     """
-    # 只看**最近两小时**的次数：原来用当天累计，于是上午聊过一句暧昧，
-    # 下午说"帮我想个名字"也会被当成第 3 档 → 整段被改冷成"人家不帮。"（11-26 那次）
-    n = int(recent(owner, 120))
-    if n < 2:
+    score = _decayed_score(_load_count(owner))
+    if score < 1.5:
         return 0
-    if n >= 4:
+    if score >= 3.5:
         return 3
-    return 2 if n >= 3 else 1
+    if score >= 2.5:
+        return 2
+    return 1
 
 
 def recent(owner: str = "local", minutes: int = 30) -> int:

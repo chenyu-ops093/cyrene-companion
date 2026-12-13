@@ -1105,6 +1105,22 @@ class SessionStore:
         items.reverse()
         return items
 
+    def list_recent_summaries(self, owner: str, limit: int = 8) -> list[dict]:
+        """跨会话取最近的阶段性总结（按 owner 过滤）。
+
+        recall_tool 用它翻「中期摘要」；原来调的 get_recent_summaries
+        从未存在过，异常被吞，摘要回访一直是空的。
+        """
+        rows = self._rows(
+            "SELECT s.id, s.session_id, s.text, s.created_at FROM summaries s "
+            "JOIN sessions ss ON ss.id = s.session_id "
+            "WHERE ss.owner = ? ORDER BY s.id DESC LIMIT ?",
+            (owner or "local", max(1, int(limit))),
+        )
+        items = [dict(r) for r in rows]
+        items.reverse()
+        return items
+
     def count_summaries(self, session_id: str | None = None) -> int:
         if session_id:
             rows = self._rows("SELECT COUNT(*) AS n FROM summaries WHERE session_id = ?", (session_id,))
