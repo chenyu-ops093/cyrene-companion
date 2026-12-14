@@ -724,6 +724,13 @@ def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
 
 
 # ================= Agent 循环 =================
+def _overlap2(a: str, b: str) -> int:
+    """两句之间有几个共同的「双字片段」（粗判有没有说到同一件事）。"""
+    sa = {a[i:i + 2] for i in range(max(0, len(a) - 1))}
+    sb = {b[i:i + 2] for i in range(max(0, len(b) - 1))}
+    return len(sa & sb)
+
+
 def _scrub_versions(text: str) -> str:
     """她不该把版本号说出来（3.4~3.7 是资料标记，念出来像读说明书）。"""
     import re as _re
@@ -3257,6 +3264,33 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         if _k3 and len(_k3) != len(_s3):
                             final_answer = "".join(_k3).strip()
                             record({"event": "empty_promise_trim"})
+                except Exception:
+                    pass
+
+            # 记性题兜底：他说了好几条状态，她只复述了 0~1 条 → 重写一次
+            # （2026-12-14 实测：变体 A 里她只答了最后一句"先不聊工作"）
+            if final_answer:
+                try:
+                    import context_builder as _cbm
+
+                    if _cbm._RECALL_ASK_RE.search(str(task or "")):
+                        _bul = _cbm.recall_bullets(history)
+                        if len(_bul) >= 2:
+                            _cited = sum(1 for b in _bul if _overlap2(final_answer, b) >= 2)
+                            if _cited < 2:
+                                _p = (
+                                    "你是昔涟。他刚问你「还记得我今天怎么样吗」。\n"
+                                    "他今天说过这些：\n"
+                                    + "\n".join(f"{i}) {x}" for i, x in enumerate(_bul, 1))
+                                    + "\n\n把上面每一条都复述到，按顺序，用你自己的话，"
+                                    "一条都不能少。语气就是平时那样（「记得呀…后来你还说…」），"
+                                    "别像在念笔录。只输出正文（2~3 句），不要解释。"
+                                )
+                                _t2 = plain_completion(_p, temperature=0.4, max_tokens=220).strip()
+                                if _t2:
+                                    final_answer = _t2
+                                    record({"event": "recall_repair",
+                                            "cited": _cited, "bullets": len(_bul)})
                 except Exception:
                     pass
 

@@ -24,6 +24,34 @@ except Exception:  # pragma: no cover
 from memory_rag import rag
 from summary_manager import get_recent_summaries
 
+# 「他在考你记性」时要复述的那几条：从最近几轮他自己说的状态句里挑（最多 3 条）。
+# 决策层用它排版，出口层用它核对"她到底说了几条"——两边必须用同一份，所以放成模块级函数。
+_RECALL_ASK_RE = re.compile(
+    r"(你还?记得|记得(我|人家|刚才|前面|之前)|我刚才说|前面说|之前说|我说过)"
+)
+_RECALL_STATE = ("忙", "累", "迷茫", "挫败", "烦", "难受", "睡不着", "头昏", "木",
+                 "困", "乏", "不舒服", "没味", "不想", "怕", "焦虑", "空虚", "空落",
+                 "摆烂", "撑不住", "没劲", "压力")
+
+
+def recall_bullets(history, mute_words=None, limit: int = 3) -> list[str]:
+    """他自己说过的状态句（按时间先后，最多 limit 条）。"""
+    said: list[str] = []
+    mute_words = mute_words or ()
+    for m in history or []:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = str(m.get("content") or "").strip()
+        if not c or len(c) < 4:
+            continue
+        if _RECALL_ASK_RE.search(c):
+            continue
+        if mute_words and any(w in c for w in mute_words):
+            continue
+        said.append(c[:38])
+    picked = [x for x in said if any(w in x for w in _RECALL_STATE)][-limit:]
+    return picked or said[-2:]
+
 
 def _may_proactive_for_block() -> bool:
     """今天还能不能把承诺清单注入提示词（每天最多自动提 2 次）。"""
@@ -719,28 +747,9 @@ class ContextBuilder:
         # 1.5156 他在考你记性：别只接最后一句，回头扫一遍 <history>
         recall_block = ""
         try:
-            import re as _re_r
-
-            if _re_r.search(r"(你还记得|记得我(刚才|前面|之前)|我刚才说|前面说|之前说|我说过)", str(task or "")):
+            if _RECALL_ASK_RE.search(str(task or "")):
                 # 把他说过的自述挑出来摆在明面上：只靠 <history> 她容易只接最后一句
-                # 只挑"说他自己状态"的句子：不然最近三句可能是聊女孩子、点外卖
-                _STATE = ("忙", "累", "迷茫", "挫败", "烦", "难受", "睡不着", "头昏",
-                          "焦虑", "空", "摆烂", "撑不住", "没劲", "压力")
-                _all = []
-                for _m in (history or []):
-                    if not isinstance(_m, dict) or _m.get("role") != "user":
-                        continue
-                    _c = str(_m.get("content") or "").strip()
-                    if not _c or len(_c) < 4:
-                        continue
-                    if _re_r.search(r"(你还记得|记得我|刚才说)", _c):
-                        continue
-                    if MUTE_WORDS and any(w in _c for w in MUTE_WORDS):
-                        continue  # 消音话题不进上下文，这里也不能带出来
-                    _all.append(_c[:38])
-                _said = [x for x in _all if any(w in x for w in _STATE)][-3:]
-                if not _said:
-                    _said = _all[-2:]
+                _said = recall_bullets(history, mute_words=MUTE_WORDS)
                 _list = "".join(f"  {i}) {x}\n" for i, x in enumerate(_said, 1))
                 recall_block = (
                     "\n<recall_check>\n"
