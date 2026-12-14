@@ -1387,7 +1387,14 @@ class ContextBuilder:
                 now_block = (
                     "\n<now>\n【现在】"
                     + _now
-                    + "\n（聊到时间、星期、早晚的时候以这个为准；但「现在几点几分」这种精确时间还是要查 get_time）\n"
+                    + "\n（说时间一律以这里为准：现在是「"
+                    + period_of()
+                    + "」，对应的一顿是「"
+                    + meal_at()
+                    + "」，还没到的那一顿别说成已经吃了。\n"
+                    " 聊到时间、星期、早晚的时候用这里的说法；但「现在几点几分」这种精确时间还是要查 get_time。\n"
+                    " **别把白天说成「今晚/这一晚上」**：现在是白天就用「今天上午/中午/下午」。\n"
+                    " 他提到的事如果发生在之前几天，不要算成今天、更不要算成今晚。）\n"
                     "</now>\n"
                 )
         except Exception:
@@ -1801,7 +1808,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{usage_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{usage_block}{now_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

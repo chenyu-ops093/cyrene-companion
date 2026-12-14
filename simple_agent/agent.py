@@ -3242,6 +3242,23 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     final_answer = _new_v
                     record({"event": "version_scrub"})
 
+            # 白天说成「今晚」：按当前时段纠正（她现在真的有时间了，但旧句式还会漏）
+            if final_answer:
+                try:
+                    import context_builder as _cbp
+
+                    _period = _cbp.period_of()
+                    if _period in ("早上", "上午", "中午", "下午"):
+                        _f2 = (str(final_answer)
+                               .replace("这一晚上", "这两天")
+                               .replace("今天晚上", "今天")
+                               .replace("今晚", "今天"))
+                        if _f2 != final_answer:
+                            final_answer = _f2
+                            record({"event": "time_word_fix", "period": _period})
+                except Exception:
+                    pass
+
             # 沉重话题：哀悼/离别/牺牲/三千万世 —— 去掉 ♪ 和明亮表情
             # （语气规则在提示词里，但模型仍会顺手带 ♪；这里兜一层）
             if final_answer:
