@@ -385,6 +385,46 @@ def _chapter_path(meta: dict, idx: int) -> Path | None:
     return None
 
 
+def passage(book_id: str, idx: int | None = None) -> dict:
+    """只读地取一章正文（供“念念书 / 念一段”用），不写笔记、不推进度。
+
+    返回 {"ok": True, "book": 书名, "chapter": 章标题, "idx": int, "text": 前 N 字}
+    找不到就 {"ok": False, "error": ...}。这是给模型“手里有原文”的途径；没有原文就老
+    实说没有，别凭记忆编。
+    """
+    data = _load_index()
+    meta = (data.get("books") or {}).get(book_id)
+    if not meta:
+        return {"ok": False, "error": "没有这本书"}
+    chapters = meta.get("chapters") or []
+    total = len(chapters)
+    if idx is None:
+        done = [c for c in chapters if c.get("read")]
+        idx = int(done[-1]["idx"]) if done else 1
+    # 只允许念“已读/正在读”的章：1..len 之外算坏号，超过 done+1 算没读到
+    if not (1 <= int(idx) <= total):
+        return {"ok": False, "reason": "bad_idx"}
+    done = [c for c in chapters if c.get("read")]
+    last_done = int(done[-1]["idx"]) if done else 0
+    if int(idx) > last_done + 1:
+        return {"ok": False, "reason": "not_read", "done": last_done}
+    path = _chapter_path(meta, idx)
+    if path is None:
+        return {"ok": False, "error": f"找不到第 {idx} 章"}
+    chapter = next(
+        (c for c in chapters if int(c.get("idx")) == int(idx)),
+        {"title": f"第{idx}章"},
+    )
+    text = path.read_text(encoding="utf-8")[:MAX_CHAPTER_CHARS]
+    return {
+        "ok": True,
+        "book": meta.get("title"),
+        "chapter": chapter.get("title"),
+        "idx": int(idx),
+        "text": text,
+    }
+
+
 VIEW_PROMPT = """你在读《{book}》的「{chapter}」。下面是这一章的内容。
 
 请写下**你自己**读完这一章之后的想法，三条要求：

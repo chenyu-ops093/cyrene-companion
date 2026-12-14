@@ -79,26 +79,6 @@ def extract_python(tar: Path, dest: Path) -> Path:
     return dest
 
 
-# 钉死版本：跟开发环境一致，装的时候 pip 不用解析依赖（不钉会 backtracking，烧 CPU 十分钟不动）
-PINNED = [
-    "streamlit==1.64.0",
-    "openai==1.30.0",
-    "pydantic==2.13.5",
-    "python-dotenv==1.2.3",
-    "requests==2.34.2",
-    "httpx==0.27.2",
-    "chromadb==1.5.9",
-    "fastembed==0.9.0",
-    "numpy==2.5.3",
-    "pillow==12.3.0",
-    "beautifulsoup4==4.15.0",
-    "pypdf==6.21.1",
-    "openpyxl==3.1.5",
-    "python-docx==1.2.0",
-    "psutil==7.1.1",
-    "tzdata==2026.4",
-]
-
 
 def pip_install(py: Path) -> None:
     """用 uv 装（pip 的解析器在这个依赖树上会 backtracking，烧十分钟 CPU 也不动）。

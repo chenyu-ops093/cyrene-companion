@@ -1,3 +1,4 @@
+# 离线安装以本文件为准；版本漂移见 make_offline 的构建日志
 streamlit>=1.36
 openai>=1.40
 pydantic>=2.5

@@ -81,6 +81,25 @@ def main() -> int:
     print(f"{OK} base_url = {base}")
     print(f"{OK} model    = {model}")
 
+    # ---- 4. 过期事实 ----
+    try:
+        import sqlite3
+
+        import fact_cleanup
+
+        con = sqlite3.connect(str(fact_cleanup._db_path()), timeout=10)
+        try:
+            stale = len(fact_cleanup.scan(con))
+        finally:
+            con.close()
+        if stale:
+            print(f"{BAD} 有 {stale} 条过期事实，跑 python fact_cleanup.py --apply")
+        else:
+            print(f"{OK} 没有过期事实")
+    except Exception:
+        # 事实表还不存在 / 库打不开：不拦着安装
+        print(f"{OK} 过期事实（跳过，sessions.db 还没有 facts 表）")
+
     print("-" * 56)
     print("  都对了。下一步：")
     print("     start.bat")

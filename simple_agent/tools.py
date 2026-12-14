@@ -385,6 +385,15 @@ class ReadVideoInput(BaseModel):
     )
 
 
+class ReadBookPassageInput(BaseModel):
+    """取她书架上一本书某一章的原文（供“念念书/念一段”用）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    book_id: str = Field(min_length=1, max_length=80, description="书的内标 id（见书架/书单）")
+    idx: int | None = Field(default=None, ge=1, description="第几章；不传则取最近读到的那章")
+
+
 def start_focus(minutes: int = 25, task: str = "") -> dict:
     """开始专注：记下结束时间，客户端据此显示倒计时。"""
     try:
@@ -706,6 +715,42 @@ def recall_memory(query: str = "") -> dict:
         return {"ok": False, "error": f"没翻成：{exc}"}
 
 
+def read_book_passage(book_id: str, idx: int | None = None) -> dict:
+    """取她书架上一本书某一章的原文（供"念念书 / 念一段"用）。只读不写。"""
+    try:
+        import bookshelf
+
+        books = bookshelf.list_books()
+        the_id = book_id
+        for b in books:
+            if b.get("id") == book_id or b.get("title") == book_id:
+                the_id = b["id"]
+                break
+        return bookshelf.passage(the_id, idx)
+    except Exception as exc:
+        return {"ok": False, "error": f"取原文失败：{str(exc)[:150]}"}
+
+
+def list_book_shelf() -> dict:
+    """列出她书架上的书（标题 / 内标 id / 读到第几章）。"""
+    try:
+        import bookshelf
+
+        rows = []
+        for b in bookshelf.list_books():
+            rows.append(
+                {
+                    "id": b.get("id"),
+                    "title": b.get("title"),
+                    "done": b.get("done"),
+                    "total": b.get("total"),
+                }
+            )
+        return {"ok": True, "books": rows}
+    except Exception as exc:
+        return {"ok": False, "error": f"看书架失败：{str(exc)[:150]}"}
+
+
 def note_her_want(text: str, why: str = "", kind: str = "自己的") -> dict:
     """记下她自己想做的事（不是待办，不欠谁，只是她自己的念头）。"""
     if _NO_WRITE:
@@ -868,6 +913,27 @@ TOOLS = {
         ),
         "args": {"text": "string", "why": "string（可空）", "kind": "自己的/没想明白/奇怪的现象"},
         "input_model": NoteWantInput,
+    },
+    "read_book_passage": {
+        "fn": read_book_passage,
+        "desc": (
+            "取她书架上一本书某一章的原文（供「念念书 / 念一段 / 读给人家听」用）。"
+            "参数 book_id（书的内标 id，先调 list_book_shelf 查）、idx（第几章，不传则取最近读到的那章）。"
+            "**只有调这个工具拿到正文后，才能念出书里的原句**；没调工具、没拿到原文，"
+            "就必须说书合着/手上没原文，绝不能凭印象编书里的句子或章号。"
+        ),
+        "args": {"book_id": "string", "idx": "int（可选，不传=最近读到的那章）"},
+        "input_model": ReadBookPassageInput,
+    },
+    "list_book_shelf": {
+        "fn": list_book_shelf,
+        "desc": (
+            "列出她书架上的书（标题 / 内标 id / 读到第几章）。"
+            "伙伴说「念念书」「读一段」「这本读到哪了」时，先调它找书，"
+            "再调 read_book_passage 取那一章原文。"
+        ),
+        "args": {},
+        "input_model": None,
     },
 }
 

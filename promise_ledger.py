@@ -48,6 +48,9 @@ _LEAD_RE = re.compile(r"(等会儿|等会|待会儿|改天|下次|回头|答应(
 _VERB_RE = re.compile(r"(讲讲|讲|说说|说|聊聊|聊|告诉你|告诉)")
 _TAIL2_RE = re.compile(r"呀|呢|吧|哦|啦|嘛|[。！？，、,.!?~～♪ ]")
 
+# 结账句：这些是“收尾/还清”，不是新承诺（2026-12-14 加的，防止“讲完了”被记成新账）
+_SETTLE_WORDS = ("讲完了", "不算欠", "还清了", "这就还上", "讲好啦", "清了账")
+
 
 def _conn() -> sqlite3.Connection:
     con = sqlite3.connect(str(DB), timeout=5)
@@ -82,6 +85,9 @@ def _conn() -> sqlite3.Connection:
 def detect(text: str) -> bool:
     t = text or ""
     if not _PROMISE_RE.search(t):
+        return False
+    # 结账句不是新承诺：她说“讲完了/不算欠/还清了…”是收尾，不是又欠一笔
+    if any(w in t for w in _SETTLE_WORDS):
         return False
     return bool(_TOPIC_RE.search(t)) or "讲" in t or "故事" in t
 
@@ -165,6 +171,9 @@ def add(owner: str, text: str) -> dict:
     raw = str(text or "").strip()
     if not raw:
         return {"ok": False, "reason": "empty"}
+    # 结账句不立新账
+    if any(w in raw for w in _SETTLE_WORDS):
+        return {"ok": True, "skipped": True, "reason": "结账句不是新承诺"}
     clean, kind, cond = clean_promise_text(raw)
     # 承诺必须是短句：超过 50 字的是她一段叙事/感慨，不是"欠你的事"
     # （2026-12-11 实测被存进去过整段"秋千上那句讲完…"）
@@ -386,3 +395,31 @@ def post_turn(owner: str, reply: str) -> None:
                 add(owner, _pick.strip())
     except Exception:
         pass
+
+
+def migrate_settle_lines() -> int:
+    """一次性迁移：把 status='open' 且 text 命中结账句的旧账，改成 lapsed。
+
+    返回改了几条。老库里“讲完了”这种收尾句曾被误记成新账，这里一次性结清。
+    """
+    con = _conn()
+    try:
+        rows = con.execute("SELECT id, text FROM promises WHERE status='open'").fetchall()
+        changed = 0
+        today = time.strftime("%Y-%m-%d")
+        for rid, ptext in rows:
+            if any(w in (ptext or "") for w in _SETTLE_WORDS):
+                con.execute(
+                    "UPDATE promises SET status='lapsed', settled_at=? WHERE id=?",
+                    (today, rid),
+                )
+                changed += 1
+        con.commit()
+        return changed
+    finally:
+        con.close()
+
+
+if __name__ == "__main__":
+    n = migrate_settle_lines()
+    print(f"结账句迁移完成：{n} 条旧账已标为 lapsed")

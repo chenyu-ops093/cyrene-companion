@@ -274,6 +274,34 @@ def build_dir() -> list[Path]:
     return written
 
 
+def _unreferenced_scripts(rel_dir: Path) -> list[str]:
+    """扫描 dist/xilian_release 根级 *.py，找出既不在 JUNK_PY_PREFIX、
+    又没被其它根 .py 静态 import（import X / from X import …）过的文件。
+
+    只警告、不删。判断"被 import 过"纯文本扫描，不真导入。
+    """
+    if not rel_dir.is_dir():
+        return []
+    root_py = sorted(p for p in rel_dir.iterdir() if p.suffix == ".py")
+    modules = {p.stem for p in root_py}
+    # 把所有根 .py 的 import 文本拼起来
+    blob = chr(10).join(p.read_text(encoding="utf-8", errors="replace") for p in root_py)
+    imported: set[str] = set()
+    for m in modules:
+        # import X / from X import / import X as Y / import a, X
+        if f"import {m}" in blob or f"from {m} import" in blob or f"from {m} " in blob:
+            imported.add(m)
+    out = []
+    for p in root_py:
+        name = p.stem
+        if name.startswith(JUNK_PY_PREFIX):
+            continue
+        if name in imported:
+            continue
+        out.append(p.name)
+    return out
+
+
 def main() -> int:
     if "--dry-run" in sys.argv:
         dry_run_report(OUT, DIST, "xilian", excluded=list(JUNK_PY_PREFIX))
@@ -287,6 +315,14 @@ def main() -> int:
         zpath, h = _make_zip(OUT, DIST, "xilian", compresslevel=9)
         print(f"  压缩包: {zpath}  {zpath.stat().st_size / 1024 / 1024:.1f} MB")
         print(f"  sha256: {h}")
+    suspicious = _unreferenced_scripts(OUT)
+    if suspicious:
+        print("  ⚠️ 漏网脚本（既不在排除表、也没被 import 过的根级 .py）：")
+        for name in suspicious:
+            print(f"      - {name}")
+        print(f"  可疑 {len(suspicious)} 个")
+    else:
+        print("  漏网脚本自检：无（所有根级 .py 都在排除表内或被引用）")
     return 0
 
 

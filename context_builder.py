@@ -741,14 +741,13 @@ class ContextBuilder:
                 _said = [x for x in _all if any(w in x for w in _STATE)][-3:]
                 if not _said:
                     _said = _all[-2:]
-                _list = "".join(f"- {x}\n" for x in _said)
+                _list = "".join(f"  {i}) {x}\n" for i, x in enumerate(_said, 1))
                 recall_block = (
                     "\n<recall_check>\n"
-                    "【他在考你记不记得】他前面说过这些：\n"
-                    + (_list or "- （今天还没说什么）\n")
-                    + "按顺序挑一两件说出来（用你自己的话），**别只补一句**，"
-                    "也别说「你没细讲」「没听见」。\n"
-                    "只能用上面这几条，**别拿更早的记忆来凑**——说错了比说少更糟。\n"
+                    "【他在考你记性。逐条复述，一条都不能少，按他说的先后：\n"
+                    "   他今天说过：\n"
+                    + (_list or "  （今天还没说什么）\n")
+                    + " 用编号说出来，别说「你只说了X」，也别只挑最近一条。】\n"
                     "</recall_check>\n"
                 )
         except Exception:
