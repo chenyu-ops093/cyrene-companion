@@ -5,6 +5,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))   # 让本脚本能 import config（纯 stdlib，安全）
+from config import voice_home  # noqa: E402
+
 MODS = [
     "torch", "numpy", "scipy", "librosa", "numba", "gradio", "funasr", "transformers",
     "onnxruntime", "ctranslate2", "av", "modelscope", "fastapi", "pytorch_lightning",
@@ -38,7 +42,12 @@ try:
 except Exception as exc:
     print("  torch 检查失败:", exc)
 
-ROOT = Path(r"D:\XilianVoice\GPT-SoVITS")
+ROOT = voice_home()
+if ROOT is None:
+    print()
+    print("没找到语音环境。设置 XILIAN_VOICE_HOME 指向 GPT-SoVITS 目录，"
+          "或把环境放在仓库内 voice_env/。")
+    sys.exit(2)
 pretrained = ROOT / "pretrained_models"
 print()
 print("=" * 60)

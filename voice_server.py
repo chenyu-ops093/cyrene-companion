@@ -1,7 +1,8 @@
 """本地 TTS 服务（GPT-SoVITS v2），给昔涟提供"她的声音"。
 
 跑在 GPT-SoVITS 的虚拟环境里（torch 在那边）：
-    D:\\XilianVoice\\venv\\Scripts\\python.exe voice_server.py
+    <venv>/Scripts/python.exe voice_server.py
+    （<venv> 由 XILIAN_VOICE_HOME 或仓库内 voice_env/ 决定）
 
 接口：
     GET  /health           → {"ok": true, "device": "cuda", "ref": "..."}
@@ -27,7 +28,18 @@ os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 os.environ.setdefault("is_g2pw", "false")     # g2pW 要 600MB 内存，先关
 
 PROJECT = Path(__file__).resolve().parent
-GSV_ROOT = Path(r"D:\XilianVoice\GPT-SoVITS")
+
+# 语音环境根目录：三级回退（XILIAN_VOICE_HOME → voice_env/ → 无则退出并提示）
+sys.path.insert(0, str(PROJECT))   # 让自己能 import 到 config（纯 stdlib，安全）
+from config import voice_home  # noqa: E402
+
+GSV_ROOT = voice_home()
+if GSV_ROOT is None:
+    print(
+        "没找到语音环境。设置 XILIAN_VOICE_HOME 指向 GPT-SoVITS 目录，"
+        "或把环境放在仓库内 voice_env/。"
+    )
+    sys.exit(2)
 SHIMS = PROJECT / "voice_tools" / "shims"
 
 sys.path.insert(0, str(SHIMS))

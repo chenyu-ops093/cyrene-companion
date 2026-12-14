@@ -22,10 +22,25 @@ import sys
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-SVC_ROOT = Path(r"D:\XilianSVC")
+sys.path.insert(0, str(PROJECT))   # 让本脚本能 import config（纯 stdlib，安全）
+from config import voice_home, env  # noqa: E402
+
+# RVC/demucs 安装在独立目录（XILIAN_SVC_HOME），不折叠进 XILIAN_VOICE_HOME
+_svc_home = env("XILIAN_SVC_HOME")
+if not _svc_home:
+    print("没找到 RVC 环境。设置 XILIAN_SVC_HOME 指向 RVC/demucs 安装目录。")
+    sys.exit(2)
+SVC_ROOT = Path(_svc_home)
 RVC = SVC_ROOT / "RVC"
 SVC_VENV = SVC_ROOT / "venv_svc" / "Scripts" / "python.exe"
-RVC_VENV = Path(r"D:\XilianVoice\venv\Scripts\python.exe")
+
+# RVC 推理用的 python 是语音环境（GPT-SoVITS）的 venv，走 voice_home() 三级回退
+_VOICE_HOME = voice_home()
+if _VOICE_HOME is None:
+    print("没找到语音环境。设置 XILIAN_VOICE_HOME 指向 GPT-SoVITS 目录，"
+          "或把环境放在仓库内 voice_env/。")
+    sys.exit(2)
+RVC_VENV = _VOICE_HOME / "venv" / "Scripts" / "python.exe"
 FFMPEG_DIR = Path(
     os.path.join(
         os.environ.get("LOCALAPPDATA", ""),

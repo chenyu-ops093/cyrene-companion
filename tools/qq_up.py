@@ -26,7 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
-NAPCAT_DIR = Path(r"D:\XilianQQ\NapCat")
+# QQ（NapCat）目录三级回退：XILIAN_QQ_HOME → 仓库内 qq_env/ → 找不到则提示退出
+from _qq_common import require_qq_home
+
+NAPCAT_DIR = require_qq_home(ROOT)
 NAPCAT_BAT = NAPCAT_DIR / "launcher-user.bat"
 QR = NAPCAT_DIR / "cache" / "qrcode.png"
 

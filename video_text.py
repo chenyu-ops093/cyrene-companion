@@ -25,7 +25,9 @@ import config
 
 BASE = Path(config.BASE_DIR)
 OUT_DIR = BASE / "data" / "videos"
-TTS_PY = Path(r"D:\XilianVoice\venv\Scripts\python.exe")
+# 语音环境（GPT-SoVITS 所在目录）三级回退：XILIAN_VOICE_HOME → voice_env/ → 无则关闭转写
+_VOICE_HOME = config.voice_home()
+TTS_PY = _VOICE_HOME / "venv" / "Scripts" / "python.exe" if _VOICE_HOME else None
 ASR = BASE / "asr_worker.py"
 
 # 判断"这句是不是已经收尾"的字符集（以前只有引用没有定义，NameError 被外层 except 吞掉，
@@ -255,7 +257,7 @@ def _split_by_punct(text: str, max_len: int = 120) -> list[dict]:
 
 def _asr(wav: Path, out_txt: Path) -> list[dict]:
     """调用本地 funasr（另一个 venv），返回带时间戳的段落。"""
-    if not TTS_PY.is_file():
+    if TTS_PY is None or not TTS_PY.is_file():
         return []
     try:
         subprocess.run(

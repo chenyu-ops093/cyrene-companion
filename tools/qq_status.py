@@ -27,7 +27,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import requests
 
-WEBUI_CFG = Path(r"D:\XilianQQ\NapCat\config\webui.json")
+# QQ（NapCat）目录三级回退：XILIAN_QQ_HOME → 仓库内 qq_env/ → 找不到则提示退出
+from _qq_common import require_qq_home as _require_qq_home
+
+QQ_HOME = _require_qq_home(_ROOT)
+WEBUI_CFG = QQ_HOME / "config" / "webui.json"
 
 
 def port_up(port: int) -> str:

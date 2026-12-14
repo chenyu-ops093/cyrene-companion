@@ -18,13 +18,15 @@ import soundfile as sf
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))      # 让本脚本能 import config（纯 stdlib，安全）
+from config import voice_home  # noqa: E402
 from zero_shot import _patch_torchaudio_load  # noqa: E402
 
 import torch  # noqa: E402
 
 from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config  # noqa: E402
 
-GSV_ROOT = Path(r"D:\XilianVoice\GPT-SoVITS")
+GSV_ROOT = voice_home()
 CALLER = Path(__file__).resolve().parent.parent
 
 REF = CALLER / "voice_ref" / "ref_sweep" / "S1_睡不着数星星.wav"

@@ -9,11 +9,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import sys
-import time
-import zipfile
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -21,6 +18,11 @@ sys.stdout.reconfigure(encoding="utf-8")
 BASE = Path(__file__).resolve().parent
 while BASE != BASE.parent and not (BASE / "config.py").exists():
     BASE = BASE.parent
+
+# 原子写 + sha256 工具（与 make_release / make_offline 共用同一份）
+sys.path.insert(0, str(BASE / "tools"))
+from _pack_common import make_zip as _make_zip, dry_run_report  # noqa: E402
+
 OUT = BASE / "dist" / "xilian_offline"
 DIST = BASE / "dist"
 
@@ -65,25 +67,19 @@ def clean() -> None:
 
 
 def make_zip() -> tuple[Path, str]:
-    stamp = time.strftime("%Y%m%d")
-    zpath = DIST / f"xilian-offline-{stamp}.zip"
-    if zpath.exists():
-        zpath.unlink()
-    files = [p for p in OUT.rglob("*") if p.is_file()]
-    print(f"   压缩 {len(files)} 个文件…")
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for p in sorted(files):
-            zf.write(p, p.relative_to(OUT))
-    h = hashlib.sha256()
-    with zpath.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    d = h.hexdigest()
-    (DIST / f"{zpath.name}.sha256").write_text(f"{d}  {zpath.name}\n", encoding="utf-8")
-    return zpath, d
+    # 压缩离线包（compresslevel=6，大文件）。原子写 + sha256 自检都在 _make_zip 里。
+    # 为什么迁到 _pack_common：以前这里自写一份，漏了 .part 原子写与读回自检，
+    # 半成品/对不上号的 zip 会残留（2026-12-14 与 make_offline 合并统一）。
+    return _make_zip(OUT, DIST, "xilian-offline", compresslevel=6)
 
 
 if __name__ == "__main__":
+    if "--dry-run" in sys.argv:
+        # 为什么 dry-run 不跑 clean()/guard：那些会真删目录里的 pyc/pdb/.env，
+        # dry-run 只允许打印、绝不落盘。
+        print("[dry-run] 将清理：__pycache__/、*.pyc、*.pdb、hf 日志、Scripts/*.exe、static/cards.html")
+        dry_run_report(OUT, DIST, "xilian-offline")
+        sys.exit(0)
     clean()
     _guard_no_env()
     zp, digest = make_zip()

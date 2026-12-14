@@ -4,6 +4,7 @@
     python tools/make_offline.py              # 完整构建（第一次约 10~20 分钟）
     python tools/make_offline.py --no-zip     # 只铺目录
     python tools/make_offline.py --reuse      # 复用已下好的 python / 已装好的依赖
+    python tools/make_offline.py --dry-run    # 只打印将做什么，不写任何文件
 
 产物
     dist/xilian_offline/            解压即用的目录
@@ -16,19 +17,21 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import subprocess
 import sys
 import tarfile
 import time
 import urllib.request
-import zipfile
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 while BASE != BASE.parent and not (BASE / "config.py").exists():
     BASE = BASE.parent
+
+# 原子写 + sha256 工具（与 make_release / clean_offline 共用同一份）
+sys.path.insert(0, str(BASE / "tools"))
+from _pack_common import make_zip as _make_zip, dry_run_report  # noqa: E402
 
 DIST = BASE / "dist"
 CACHE = BASE / "build_cache"
@@ -299,25 +302,14 @@ def write_launchers() -> None:
 
 
 def make_zip() -> tuple[Path, str]:
-    stamp = time.strftime("%Y%m%d")
-    zpath = DIST / f"xilian-offline-{stamp}.zip"
-    if zpath.exists():
-        zpath.unlink()
-    log("压缩（大文件，几分钟）…")
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for p in sorted(OUT.rglob("*")):
-            if p.is_file():
-                zf.write(p, p.relative_to(OUT))
-    h = hashlib.sha256()
-    with zpath.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
-    (DIST / f"{zpath.name}.sha256").write_text(f"{digest}  {zpath.name}\n", encoding="utf-8")
-    return zpath, digest
+    # 压缩离线包（compresslevel=6，大文件）。原子写 + sha256 自检都在 _make_zip 里。
+    return _make_zip(OUT, DIST, "xilian-offline", compresslevel=6)
 
 
 def main() -> int:
+    if "--dry-run" in sys.argv:
+        dry_run_report(OUT, DIST, "xilian-offline")
+        return 0
     t0 = time.time()
     DIST.mkdir(exist_ok=True)
     CACHE.mkdir(exist_ok=True)

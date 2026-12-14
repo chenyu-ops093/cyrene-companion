@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))   # 让本脚本能 import config（纯 stdlib，安全）
+from config import voice_home  # noqa: E402
 
 os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
 
 from huggingface_hub import snapshot_download  # noqa: E402
 
-TARGET = Path(r"D:\XilianVoice\GPT-SoVITS\pretrained_models")
+_VOICE_HOME = voice_home()
+if _VOICE_HOME is None:
+    print("没找到语音环境。设置 XILIAN_VOICE_HOME 指向 GPT-SoVITS 目录，"
+          "或把环境放在仓库内 voice_env/。")
+    sys.exit(2)
+TARGET = _VOICE_HOME / "pretrained_models"
 TARGET.mkdir(parents=True, exist_ok=True)
 
 print("=" * 60)

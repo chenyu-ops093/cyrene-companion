@@ -43,7 +43,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 BASE = Path(__file__).resolve().parents[1]
 LOG = BASE / "logs" / "qq_watchdog.log"
-NAPcat_DIR = Path(r"D:\XilianQQ\NapCat")
+from _qq_common import require_qq_home
+NAPcat_DIR = require_qq_home(BASE)
 LAUNCHER = NAPcat_DIR / "launcher-user.bat"
 COOLDOWN = 600  # 秒
 CHECK_EVERY = 60

@@ -9,6 +9,7 @@
 用法
     python tools/make_release.py            # 打包到 dist/xilian-<日期>.zip
     python tools/make_release.py --dir-only # 只铺目录，不压缩
+    python tools/make_release.py --dry-run  # 只打印将做什么，不写任何文件
 
 产物
     dist/xilian_release/         可直接运行的目录
@@ -18,16 +19,17 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import sys
-import time
-import zipfile
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 while BASE != BASE.parent and not (BASE / "config.py").exists():
     BASE = BASE.parent
+
+# 原子写 + sha256 工具（与 make_offline / clean_offline 共用同一份）
+sys.path.insert(0, str(BASE / "tools"))
+from _pack_common import make_zip as _make_zip, dry_run_report  # noqa: E402
 
 DIST = BASE / "dist"
 OUT = DIST / "xilian_release"
@@ -272,28 +274,17 @@ def build_dir() -> list[Path]:
     return written
 
 
-def make_zip() -> tuple[Path, str]:
-    stamp = time.strftime("%Y%m%d")
-    zpath = DIST / f"xilian-{stamp}.zip"
-    if zpath.exists():
-        zpath.unlink()
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for p in sorted(OUT.rglob("*")):
-            if p.is_file():
-                zf.write(p, p.relative_to(OUT))
-    h = hashlib.sha256(zpath.read_bytes()).hexdigest()
-    (DIST / f"{zpath.name}.sha256").write_text(f"{h}  {zpath.name}\n", encoding="utf-8")
-    return zpath, h
-
-
 def main() -> int:
+    if "--dry-run" in sys.argv:
+        dry_run_report(OUT, DIST, "xilian", excluded=list(JUNK_PY_PREFIX))
+        return 0
     written = build_dir()
     files = [p for p in OUT.rglob("*") if p.is_file()]
     total = sum(p.stat().st_size for p in files)
     print(f"  目录: {OUT}")
     print(f"  文件: {len(files)} 个，{total / 1024 / 1024:.1f} MB")
     if "--dir-only" not in sys.argv:
-        zpath, h = make_zip()
+        zpath, h = _make_zip(OUT, DIST, "xilian", compresslevel=9)
         print(f"  压缩包: {zpath}  {zpath.stat().st_size / 1024 / 1024:.1f} MB")
         print(f"  sha256: {h}")
     return 0

@@ -42,6 +42,24 @@ try:
 except Exception:  # pragma: no cover - 缺少 dotenv 时也不该崩
     pass
 
+def voice_home() -> Path | None:
+    """语音环境根目录（GPT-SoVITS 所在的目录）。
+
+    三级回退：
+      1. XILIAN_VOICE_HOME（环境变量 / .env）
+      2. 仓库内 voice_env/（给不装外部环境的人用）
+      3. 都没有 → 返回 None，调用方降级（关闭语音，不影响主程序启动）。
+    绝不硬编码任何机器的绝对路径。
+    """
+    raw = env("XILIAN_VOICE_HOME")
+    if raw:
+        return Path(raw)
+    local = BASE_DIR / "voice_env"
+    if local.is_dir():
+        return local
+    return None
+
+
 CHAT_HISTORY_FILE = BASE_DIR / "chat_history.json"   # 旧版短期记忆：只读导入用，不再写入
 SESSION_DB = Path(                                   # 会话/消息/阶段性总结（SQLite）
     env("XILIAN_SESSION_DB") or str(BASE_DIR / "sessions.db")
@@ -100,7 +118,7 @@ TTS_ENABLED = True
 
 # ---- 声音来源 ----
 # minimax：云端（原来用的）
-# local  ：本地 GPT-SoVITS（她自己的声音，需 D:\XilianVoice 那套环境）
+# local  ：本地 GPT-SoVITS（她自己的声音，需 XILIAN_VOICE_HOME / voice_env/ 那套环境）
 # auto   ：优先本地，本地不可用就退回 minimax
 TTS_PROVIDER = (env("XILIAN_TTS_PROVIDER", "auto") or "minimax").strip().lower()
 TTS_LOCAL_PORT = int(env("XILIAN_TTS_PORT", "9880") or 9880)
