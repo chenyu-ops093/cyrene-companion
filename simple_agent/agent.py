@@ -3235,6 +3235,31 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     final_answer = _new_v
                     record({"event": "version_scrub"})
 
+            # 空指代承诺：台账里没有 open 的账，就不许说「答应过你的事」这种没头的话
+            # （2026-12-14：她说「上次答应过要讲给你听的那件事」，可她其实没有欠账，
+            #   被追问后现编一句再宣布「不算欠你了」——比不提更伤人）
+            if final_answer:
+                try:
+                    import promise_ledger as _pl_e
+
+                    if not _pl_e.open_list(owner or "local", limit=1):
+                        _s3 = _re_s.split(r"(?<=[。！？~♪])", final_answer)
+                        _k3 = [
+                            s for s in _s3
+                            if not _re_s.search(
+                                r"(答应过(你|人家)[^。！？]{0,14}(那件事|的事)"
+                                r"|答应过要[^。！？]{0,14}的那件事"
+                                r"|有件事人家(可)?没忘"
+                                r"|没忘(哦|呀)?的那件事)",
+                                s,
+                            )
+                        ]
+                        if _k3 and len(_k3) != len(_s3):
+                            final_answer = "".join(_k3).strip()
+                            record({"event": "empty_promise_trim"})
+                except Exception:
+                    pass
+
             # 另一句口头禅：「等人家读完再讲给你听」——不针对童年，单独拦
             if final_answer:
                 _s2 = _re_s.split(r"(?<=[。！？~♪])", final_answer)
