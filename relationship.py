@@ -210,11 +210,31 @@ def _days_since(owner: str) -> int:
         return 0
 
 
-def _manual_milestones(owner: str) -> int:
+def _milestones(owner: str) -> int:
+    """纪念日数量。
+
+    2026-12-14 之前只数"手动"加的（界面上没入口 → 永远是 0 → 永远升不了）。
+    现在**自动里程碑也算**：第一次说话、第一次过节、她第一次讲故事…
+    """
     try:
         import journal
 
-        return sum(1 for x in journal.items(owner) if not x.get("auto"))
+        return len([x for x in journal.items(owner) if isinstance(x, dict)])
+    except Exception:
+        return 0
+
+
+def _manual_milestones(owner: str) -> int:
+    """老名字保留（有别的模块/测试在用），语义同 _milestones。"""
+    return _milestones(owner)
+
+
+def _shared_days(owner: str) -> int:
+    """一起待过多少天（他有说话的不同日期数）。"""
+    try:
+        from session_store import store
+
+        return int(store.count_active_days(owner) or 0)
     except Exception:
         return 0
 
@@ -244,6 +264,7 @@ def maybe_advance(
     days: int | None = None,
     milestones: int | None = None,
     holds: int | None = None,
+    shared: int | None = None,
     now: date | None = None,
 ) -> dict | None:
     """够条件就升一级（一次只升一级，7 天内不连升）。返回新状态或 None。"""
@@ -253,8 +274,9 @@ def maybe_advance(
     if stage == "close":
         return None
     days = _days_since(owner) if days is None else int(days)
-    milestones = _manual_milestones(owner) if milestones is None else int(milestones)
+    milestones = _milestones(owner) if milestones is None else int(milestones)
     holds = _holds(rec) if holds is None else int(holds)
+    shared = _shared_days(owner) if shared is None else int(shared)
 
     today = now or date.today()
     last = str(rec.get("last_stage_at") or "")[:10]
@@ -270,8 +292,14 @@ def maybe_advance(
         return None
     if stage == "acquaintance" and days >= 14 and milestones >= 1:
         nxt = "companion"
-    if stage == "companion" and days >= 30 and milestones >= 2 and holds >= 1:
-        nxt = "close"
+    # companion → close：满 30 天，且下面三项里满足两项（不再要求"手工纪念日"）
+    #   ① 有过纪念日（自动/手动都算）
+    #   ② 守住过边界（拒过称呼 / 记过 boundary_hold）
+    #   ③ 一起待过 ≥20 天
+    if stage == "companion" and days >= 30:
+        _signals = [milestones >= 1, holds >= 1, shared >= 20]
+        if sum(1 for x in _signals if x) >= 2:
+            nxt = "close"
     if not nxt:
         return None
 

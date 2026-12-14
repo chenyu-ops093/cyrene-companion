@@ -633,6 +633,16 @@ class SessionStore:
             is not None
         )
 
+    def count_active_days(self, owner: str) -> int:
+        """他有说话的不同日期数（"一起待过多少天"）。"""
+        rows = self._rows(
+            "SELECT DISTINCT substr(created_at, 1, 10) AS d FROM messages "
+            "WHERE role = 'user' AND d IS NOT NULL AND d != '' "
+            "AND session_id IN (SELECT id FROM sessions WHERE owner = ?)",
+            (owner or "local",),
+        )
+        return len([r for r in rows if r["d"]])
+
     def first_session_at(self, owner: str) -> str | None:
         """第一次聊天的时间（用来算"认识满月/周年"）。"""
         rows = self._rows(
