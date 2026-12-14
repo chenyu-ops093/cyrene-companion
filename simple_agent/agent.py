@@ -3242,6 +3242,28 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     final_answer = _new_v
                     record({"event": "version_scrub"})
 
+            # 沉重话题：哀悼/离别/牺牲/三千万世 —— 去掉 ♪ 和明亮表情
+            # （语气规则在提示词里，但模型仍会顺手带 ♪；这里兜一层）
+            if final_answer:
+                try:
+                    _heavy_ask = any(
+                        w in str(task or "")
+                        for w in ("哀悼", "十一月十一", "十一月十二", "11月11", "11月12",
+                                  "11号", "12号", "离别", "告别", "牺牲", "三千万世",
+                                  "铁墓", "葬礼", "逝者")
+                    )
+                    if _heavy_ask:
+                        _clean = final_answer.replace("♪", "").replace("~", "")
+                        for _code in ("[happy]", "[proud]", "[wink]", "[like]",
+                                      "[look_forward_to]", "[curious]"):
+                            _clean = _clean.replace(_code, "")
+                        _clean = _clean.replace("  ", " ").strip()
+                        if _clean and _clean != final_answer:
+                            final_answer = _clean
+                            record({"event": "somber_trim"})
+                except Exception:
+                    pass
+
             # 空指代承诺：台账里没有 open 的账，就不许说「答应过你的事」这种没头的话
             # （2026-12-14：她说「上次答应过要讲给你听的那件事」，可她其实没有欠账，
             #   被追问后现编一句再宣布「不算欠你了」——比不提更伤人）
