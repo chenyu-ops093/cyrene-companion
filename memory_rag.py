@@ -683,16 +683,46 @@ class MemoryRAG:
             except Exception:
                 book_view_docs = []
 
+        # 他点名了某一本/某一篇（《…》）→ 直接按名字把她的摘录捞出来，
+        # 不然向量检索会被别的书挤掉，她就会说"人家没读过这本"
+        _named: list[str] = []
+        try:
+            import re as _re_n
+
+            for _m in _re_n.findall(r"《([^》]{2,30})》", str(query or "")):
+                _title = _m.strip()
+                if not _title:
+                    continue
+                for _col, _field in ((getattr(self, "reading_collection", None), "title"),
+                                     (getattr(self, "book_collection", None), "book")):
+                    if _col is None:
+                        continue
+                    try:
+                        got = _col.get(where={_field: _title}, include=["documents"], limit=4)
+                        for _d in (got.get("documents") or []):
+                            if _d and _d not in _named:
+                                _named.append(str(_d))
+                    except Exception:
+                        continue
+        except Exception:
+            _named = []
+
         # 她读过的（网络内容只以"她的笔记"形式存在）
         if n_reading and n_reading > 0:
             try:
                 if self._count(self.reading_collection) > 0:
+                    # 他要是问"原话/原文"，就专门捞「原文摘录」那几条
+                    _ask_quote = any(
+                        w in str(query or "")
+                        for w in ("原话", "原文", "怎么写的", "原句", "一字不差", "怎么说的")
+                    )
+                    _q = (str(query or "") + " 原文摘录") if _ask_quote else lore_query
                     reading_docs = self._query(
                         self.reading_collection,
-                        lore_query,
-                        n_reading,
+                        _q,
+                        max(int(n_reading), 4) if _ask_quote else n_reading,
                         gate=None,
-                        max_distance=1.05,
+                        max_distance=1.05 if not _ask_quote else 1.2,
                         strict=False,
                     )
             except Exception:
@@ -723,7 +753,7 @@ class MemoryRAG:
             "lines_hits": len(lines_docs),
             "principle": self._format(PRINCIPLE_HEADER, principle_docs),
             "principle_hits": len(principle_docs),
-            "reading": self._format(READING_HEADER, reading_docs),
+            "reading": self._format(READING_HEADER, (_named + reading_docs)[:6]),
             "reading_hits": len(reading_docs),
             "book": self._format(BOOK_HEADER, book_docs),
             "book_view": "\n".join(book_view_docs),
