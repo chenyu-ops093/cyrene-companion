@@ -31,7 +31,7 @@ ONCE_STALE_DAYS = 7
 ONCE_EXPIRE_DAYS = 14
 COND_SHOW_DAYS = 3
 
-_PROMISE_RE = re.compile(r"(答应(过)?你|欠你|等会儿|等会|下次|回头|待会儿|改天)")
+_PROMISE_RE = re.compile(r"(答应(过)?(给)?你|欠你|等会儿|等会|下次|回头|待会儿|改天)")
 _TOPIC_RE = re.compile(r"(讲|说|聊|告诉)[^，。！？]{0,12}?(事|故事|那个|什么)")
 # 带条件的：等…再…
 _COND_RE = re.compile(r"(等|等到)[^，。！？]{0,14}(再|才)")
@@ -50,6 +50,12 @@ _TAIL2_RE = re.compile(r"呀|呢|吧|哦|啦|嘛|[。！？，、,.!?~～♪ ]")
 
 # 结账句：这些是“收尾/还清”，不是新承诺（2026-12-14 加的，防止“讲完了”被记成新账）
 _SETTLE_WORDS = ("讲完了", "不算欠", "还清了", "这就还上", "讲好啦", "清了账")
+
+# 「欠你一件事 / 有件事要讲 / 慢慢讲给你听」——没有具体宾语，是空头支票。
+# 2026-12-14：她凭空说了句「人家还欠你一件事呢」，被记成 #833，之后就一直欠着。
+_CONCRETE = ("小时候", "童年", "神谕", "牌", "书", "故事", "歌", "琴", "海", "秋千",
+             "梦", "旅行", "那回", "那次", "第几章", "哀丽秘榭", "德谬歌", "白厄")
+_VAGUE_RE = re.compile(r"(一件事|那件事|这件事|有件事|慢慢讲给你听|慢慢同你讲)")
 
 
 def _conn() -> sqlite3.Connection:
@@ -89,7 +95,10 @@ def detect(text: str) -> bool:
     # 结账句不是新承诺：她说“讲完了/不算欠/还清了…”是收尾，不是又欠一笔
     if any(w in t for w in _SETTLE_WORDS):
         return False
-    return bool(_TOPIC_RE.search(t)) or "讲" in t or "故事" in t
+    # 空头支票：只说了「一件事」，没说是什么事（2026-12-14：她凭空说"还欠你一件事"）
+    if _VAGUE_RE.search(t) and not any(w in t for w in _CONCRETE):
+        return False
+    return bool(_TOPIC_RE.search(t)) or "讲" in t or "故事" in t or "唱" in t
 
 
 def topic_core(text: str) -> str:
@@ -174,6 +183,9 @@ def add(owner: str, text: str) -> dict:
     # 结账句不立新账
     if any(w in raw for w in _SETTLE_WORDS):
         return {"ok": True, "skipped": True, "reason": "结账句不是新承诺"}
+    # 空头支票不立账
+    if _VAGUE_RE.search(raw) and not any(w in raw for w in _CONCRETE):
+        return {"ok": True, "skipped": True, "reason": "没说是哪件事，不立账"}
     clean, kind, cond = clean_promise_text(raw)
     # 承诺必须是短句：超过 50 字的是她一段叙事/感慨，不是"欠你的事"
     # （2026-12-11 实测被存进去过整段"秋千上那句讲完…"）
