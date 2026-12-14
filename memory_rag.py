@@ -420,8 +420,10 @@ class MemoryRAG:
             metas = (result.get("metadatas") or [[]])[0]
 
             # 记忆质量过滤：状态 / 来源 / 可信度
-            #   老条目没有这些字段 → 当作 active、可信度 1.0（那时都是真实对话）
-            #   pending（候选待审）绝不能进提示词，否则""推测""会被当成事实
+            #   只对**我们自己写的聊天记忆/候选**生效（type=chat / candidate）。
+            #   设定卡（lore）、回忆卡（recollection）、读书卡（reading）的 source 是
+            #   中文主题名或 URL，不是"来源代码"—— 2026-12-14 这里曾把它们全过滤掉，
+            #   导致她讲不出翁法罗斯、读书块也是空的。
             try:
                 _ALLOWED = {
                     "user_explicit", "shared_experience", "character_lore",
@@ -430,6 +432,10 @@ class MemoryRAG:
                 _keep = []
                 for _i, _m in enumerate(metas or []):
                     _m = _m or {}
+                    _typ = str(_m.get("type") or "")
+                    if _typ not in ("chat", "candidate"):
+                        _keep.append(_i)   # 知识卡不过质量闸门
+                        continue
                     if str(_m.get("status") or "active") not in ("active", ""):
                         continue
                     _src = _m.get("source")

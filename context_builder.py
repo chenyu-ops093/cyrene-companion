@@ -763,6 +763,25 @@ class ContextBuilder:
         except Exception:
             recall_block = ""
 
+        # 1.5165 他要听故事：这一轮允许讲长一点（不然她压成一句诗）
+        tell_story_block = ""
+        try:
+            _ts = str(task or "")
+            if any(w in _ts for w in ("讲一讲", "讲讲", "讲个", "说说", "说来听听", "讲一段",
+                                      "故事", "是什么样的地方", "是什么地方")):
+                tell_story_block = (
+                    "\n<tell_story>\n"
+                    "【这一轮他要听你讲】**这条盖过「多数时候一两句」**：这一轮至少 4 句，讲到 5~6 句也行。\n"
+                    "按时间顺序讲**一件事**（先发生什么、后来怎么变），不是罗列特征。\n"
+                    "- 用 <lore> / <recollection> 里的具体东西（地方、人、发生过什么），别用"
+                    "「旧记忆」「宿命」这种抽象词代替。\n"
+                    "- 不要压成一句诗，也不要只给一句感受就停；讲完就停住，不总结道理。\n"
+                    "- 他问的是哪里，就讲那里；问某件事，就按先后讲那件事的前后。\n"
+                    "</tell_story>\n"
+                )
+        except Exception:
+            tell_story_block = ""
+
         # 1.5157 童年的事讲过了就别重讲
         story_block = ""
         try:
@@ -1779,7 +1798,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{usage_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{usage_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，
