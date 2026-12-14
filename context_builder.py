@@ -753,10 +753,11 @@ class ContextBuilder:
                 _list = "".join(f"  {i}) {x}\n" for i, x in enumerate(_said, 1))
                 recall_block = (
                     "\n<recall_check>\n"
-                    "【他在考你记性。逐条复述，一条都不能少，按他说的先后：\n"
-                    "   他今天说过：\n"
+                    "【他在考你记性。下面是他今天说过的（按先后排）：\n"
                     + (_list or "  （今天还没说什么）\n")
-                    + " 用编号说出来，别说「你只说了X」，也别只挑最近一条。】\n"
+                    + " 说的时候像回想一样，用你自己的话把其中关键的一两条连起来；\n"
+                    " **不要报编号、不要说「你提到/你也说/最后你」**——那是笔录，不是说话；\n"
+                    " 也别只挑最近一条。】\n"
                     "</recall_check>\n"
                 )
         except Exception:
