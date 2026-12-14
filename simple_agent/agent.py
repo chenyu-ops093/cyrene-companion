@@ -3347,7 +3347,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 import promise_settle2 as _ps2
                 import weather_mute as _wm
 
-                _pl2.post_turn(owner or "local", final_answer)
+                _pl2.post_turn(owner or "local", final_answer, task=str(task or ""))
                 # 真讲过的承诺结掉（话题对上、且不是"等会儿讲"的口气）
                 _ps2.settle_if_told(owner or "local", final_answer)
                 # 他说"听完了/谢谢"也算兑现

@@ -393,21 +393,39 @@ def hint(owner: str) -> str:
     return "\n<promises>\n" + "\n".join(lines) + "\n" + tail + "\n</promises>\n"
 
 
-def post_turn(owner: str, reply: str) -> None:
+# 他"开口要"的样子：请求标记 + 一个动作
+_REQUEST_MARK = re.compile(
+    r"(给我|帮我|替你|替你|陪我|教我|念给|讲给|唱给|读给|说个|讲个|来个|来一首|再来一遍"
+    r"|能不能|可不可以|要不要|可以吗|能吗)"
+)
+_REQUEST_ACT = re.compile(r"(讲|说|唱|念|读|聊|写|画|教|带|陪|做)")
+
+
+def _is_request(text: str) -> bool:
+    """他这一句是不是在向她要东西（讲/唱/念/陪我…）。"""
+    t = str(text or "")
+    return bool(_REQUEST_MARK.search(t) and _REQUEST_ACT.search(t))
+
+
+def post_turn(owner: str, reply: str, task: str = "") -> None:
+    """只有他开口要了，才把她答应下来的话记成欠账。
+
+    task 是他这一轮的原话：没有"请求"就不记账——她单方面说"人家答应给你讲"
+    不算欠他的（2026-12-14 定的）。
+    """
     try:
         r = (reply or "").strip()
         if not r:
             return
+        if not _is_request(task):
+            return
         if detect(r):
-            import re as _re
-
-            _sent = [s for s in _re.split(r"(?<=[。！？~♪])", r) if s.strip()]
+            _sent = [s for s in re.split(r"(?<=[。！？~♪])", r) if s.strip()]
             _pick = next((s for s in _sent if detect(s) and len(s) <= 80), None)
             if _pick:
                 add(owner, _pick.strip())
     except Exception:
         pass
-
 
 def migrate_settle_lines() -> int:
     """一次性迁移：把 status='open' 且 text 命中结账句的旧账，改成 lapsed。
