@@ -210,67 +210,85 @@ def stream_turn(
     status = "completed"
     memory_saved = False
     summary_info = None
+    interrupted = False
 
     try:
-        # 2. 调 agent（history 取最近几条，与原桌面版一致）
-        history = store.get_messages(session_id)[slice(*config.PROMPT_HISTORY_SLICE)]
-        result = react(
-            prompt,
-            history=history,
-            turn_id=turn_id,
-            session_id=session_id,
-            memory_scope=memory_scope,
-            owner=owner,
-            image=image,
-        )
-        trace.extend(result.get("trace") or [])
-        status = result.get("status", "completed")
-
-        for chunk in result.get("answer_stream") or []:
-            if not chunk:
-                continue
-            full_text += chunk
-            yield {"type": "delta", "text": chunk}
-    except Exception as exc:  # react 理论上不抛异常，这里再兜一层
-        config.get_logger().warning("对话生成异常：%s", exc)
-        status = "error"
-        _record({"event": "service_error", "error": str(exc)[:400]}, turn_id, trace, session_id, owner)
-
-    # 3. 收尾：无论正常结束还是中途断开，都尽量把已有内容落库
-    try:
-        text = full_text.strip() or FALLBACK_TEXT
-        store.add_message(session_id, "assistant", text, turn_id=turn_id)
-        saved = True
-
-        if len(prompt.strip()) > 5 and len(text) > 10:
-            memory_saved = bool(
-            rag.add_memory(prompt, text, session_id=session_id, owner=owner)
-        ) if _worth_remembering(prompt, text) else False
-            _record(
-                {"event": "memory_write", "saved": memory_saved, "owner": owner},
-                turn_id,
-                trace,
-                session_id,
-                owner,
-            )
-
         try:
-            summary_info = maybe_summarize(session_id, store.get_messages(session_id), turn_id=turn_id)
-            if summary_info:
+            # 2. 调 agent（history 取最近几条，与原桌面版一致）
+            history = store.get_messages(session_id)[slice(*config.PROMPT_HISTORY_SLICE)]
+            result = react(
+                prompt,
+                history=history,
+                turn_id=turn_id,
+                session_id=session_id,
+                memory_scope=memory_scope,
+                owner=owner,
+                image=image,
+            )
+            trace.extend(result.get("trace") or [])
+            status = result.get("status", "completed")
+
+            for chunk in result.get("answer_stream") or []:
+                if not chunk:
+                    continue
+                full_text += chunk
+                yield {"type": "delta", "text": chunk}
+        except GeneratorExit:
+            # 客户端断开 / 流被关闭：已有内容也要落库（2026-12-14 之前这里直接丢掉）
+            interrupted = True
+            status = "interrupted"
+            raise
+        except Exception as exc:  # react 理论上不抛异常，这里再兜一层
+            config.get_logger().warning("对话生成异常：%s", exc)
+            status = "error"
+            _record({"event": "service_error", "error": str(exc)[:400]}, turn_id, trace,
+                    session_id, owner)
+    finally:
+        # 3. 收尾：正常结束、异常、中途断开都会走到这里；已有内容尽量落库
+        try:
+            text = full_text.strip()
+            if not text and not interrupted:
+                text = FALLBACK_TEXT
+            if text:
+                store.add_message(session_id, "assistant", text, turn_id=turn_id)
+                saved = True
+
+            if (not interrupted) and text and len(prompt.strip()) > 5 and len(text) > 10:
+                memory_saved = bool(
+                    rag.add_memory(prompt, text, session_id=session_id, owner=owner)
+                ) if _worth_remembering(prompt, text) else False
                 _record(
-                    {"event": "summary_written", "covered_message_id": summary_info.get("covered_message_id")},
+                    {"event": "memory_write", "saved": memory_saved, "owner": owner},
                     turn_id,
                     trace,
                     session_id,
                     owner,
                 )
-        except Exception as exc:
-            config.get_logger().warning("阶段性总结失败：%s", exc)
+            elif interrupted:
+                _record({"event": "turn_interrupted", "partial_chars": len(full_text)},
+                        turn_id, trace, session_id, owner)
 
-        full_text = text
-    except Exception as exc:
-        config.get_logger().warning("对话收尾失败：%s", exc)
-        _record({"event": "finalize_error", "error": str(exc)[:400]}, turn_id, trace, session_id, owner)
+            try:
+                summary_info = maybe_summarize(
+                    session_id, store.get_messages(session_id), turn_id=turn_id
+                )
+                if summary_info:
+                    _record(
+                        {"event": "summary_written",
+                         "covered_message_id": summary_info.get("covered_message_id")},
+                        turn_id,
+                        trace,
+                        session_id,
+                        owner,
+                    )
+            except Exception as exc:
+                config.get_logger().warning("阶段性总结失败：%s", exc)
+
+            full_text = text
+        except Exception as exc:
+            config.get_logger().warning("对话收尾失败：%s", exc)
+            _record({"event": "finalize_error", "error": str(exc)[:400]}, turn_id, trace,
+                    session_id, owner)
 
     yield {
         "type": "done",

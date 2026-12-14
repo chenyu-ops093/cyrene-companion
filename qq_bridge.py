@@ -21,6 +21,7 @@ import json_store
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -259,7 +260,7 @@ def reply_for(
             _log.warning("QQ 看图失败：%s", _exc)
 
     store.add_message(sid, "user", (text or "") + ((" " + _img_note) if _img_note else "") or "（图片）",
-                      client_id=f"qq-{int(time.time())}")
+                      client_id=f"qq-{uuid.uuid4().hex[:10]}")
     _task = text or "（我发了一张图片）"
     if _img_note:
         _task = _task + "\n" + _img_note
@@ -303,7 +304,7 @@ def reply_for(
         err = result.get("error") or result.get("status") or "空回复"
         _log.warning("QQ：回复为空（%s）", str(err)[:120])
         answer = "人家刚才走神了…你能再说一遍吗？"
-    store.add_message(sid, "assistant", answer, client_id=f"qq-{int(time.time())}")
+    store.add_message(sid, "assistant", answer, client_id=f"qq-{uuid.uuid4().hex[:10]}")
 
     # 客人留下的一句话（只留句子，不记是谁；上限在 guest_gift 里）
     try:

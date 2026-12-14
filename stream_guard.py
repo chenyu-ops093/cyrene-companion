@@ -36,12 +36,18 @@ def apply(gen: Iterable[str], fn: Callable[[str], str]) -> Iterator[str]:
 
 
 def on_finish(gen: Iterable[str], callback: Callable[[str], None]) -> Iterator[str]:
-    """照常吐块，结束时不阻塞地把全文交给 callback（不改变流式）。"""
+    """照常吐块，结束时不阻塞地把全文交给 callback（不改变流式）。
+
+    2026-12-14：中途被关闭（GeneratorExit）也回调一次 —— 之前流没读完就回调不到，
+    那条"读完提问"的确认会丢。
+    """
     buf: list[str] = []
-    for chunk in gen:
-        buf.append(str(chunk))
-        yield chunk
     try:
-        callback("".join(buf))
-    except Exception:
-        pass
+        for chunk in gen:
+            buf.append(str(chunk))
+            yield chunk
+    finally:
+        try:
+            callback("".join(buf))
+        except Exception:
+            pass

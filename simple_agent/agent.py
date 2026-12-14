@@ -1555,6 +1555,54 @@ def _build_turn_deco(task: str, history, session_id, owner) -> str:
     return "".join(parts[:2])
 
 
+def _book_after_exit(owner, text, task="", turn_id=None) -> None:
+    """文本相关的记账：**必须在出口流水线之后调用**。
+
+    记的必须是"用户真的看到的那句"：出口的 care_trim / lyric_guard / quote_guard /
+    guest_scrub / lore_clean / political / cold_rewrite 会改文本，改之前记的账会对不上。
+    """
+    try:
+        if not str(text or "").strip():
+            return
+        import promise_ledger as _pl2
+        import promise_settle2 as _ps2
+        import story_log as _sl
+        import weather_mute as _wm
+
+        _pl2.post_turn(owner or "local", text, task=str(task or ""))
+        # 真讲过的承诺结掉（话题对上、且不是"等会儿讲"的口气）
+        _ps2.settle_if_told(owner or "local", text)
+        # 他说"听完了/谢谢"也算兑现
+        _ps2.settle_by_user(owner or "local", str(task or ""))
+        # 天气被提得太勤就记一笔，下一轮提示词会收紧
+        _wm.note(owner or "local", text, turn_id=turn_id)
+        # 童年的事讲过一次就够了，14 天内不再重讲
+        _sl.note(owner or "local", text)
+    except Exception:
+        pass
+
+
+def _book_once(owner, text, task, turn_id, booked) -> None:
+    if booked.get("done"):
+        return
+    booked["done"] = True
+    _book_after_exit(owner, text, task, turn_id)
+
+
+def _book_on_finish(gen, owner, task, turn_id, booked):
+    """流式路径：边吐边攒，结束（或中途关闭）时记一次账。"""
+    buf: list[str] = []
+    try:
+        for chunk in gen:
+            buf.append(str(chunk))
+            yield chunk
+    finally:
+        try:
+            _book_once(owner, "".join(buf), task, turn_id, booked)
+        except Exception:
+            pass
+
+
 def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session_id=None, memory_scope=None, owner=None, image=None):
 
     # 测试会话强制隔离：session_id 像 "xxx-test / xxx-deco-test" 的，
@@ -1587,6 +1635,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     except Exception:
         pass
     _dump_ctx: dict = {}
+    _booked: dict = {"done": False}   # 记账一轮只做一次（2026-12-14）
 
     # 群里会把上下文拼在同一段文字里；上传文件会把正文拼在后面。
     # 判定只看"真正对他说的那句话"，不看上下文、也不看文件正文。
@@ -3399,26 +3448,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 承诺台账 + 天气节制：这一轮说完就记账
-        try:
-            if final_answer:
-                import promise_ledger as _pl2
-                import promise_settle2 as _ps2
-                import weather_mute as _wm
-
-                _pl2.post_turn(owner or "local", final_answer, task=str(task or ""))
-                # 真讲过的承诺结掉（话题对上、且不是"等会儿讲"的口气）
-                _ps2.settle_if_told(owner or "local", final_answer)
-                # 他说"听完了/谢谢"也算兑现
-                _ps2.settle_by_user(owner or "local", str(task or ""))
-                # 天气被提得太勤就记一笔，下一轮提示词会收紧
-                _wm.note(owner or "local", final_answer)
-                # 童年的事讲过一次就够了，14 天内不再重讲
-                import story_log as _sl
-
-                _sl.note(owner or "local", final_answer)
-        except Exception:
-            pass
+        # 文本相关的记账已挪到出口流水线之后（_book_after_exit）
+        # —— 记的必须是"用户真的看到的那句"（2026-12-14）
 
         # 危机/冷/被冒犯的这一轮：不管表情是谁加的（自动补的、模型自己写的），一律剥掉。
         # 放在分支派发之前，才能同时盖住 emotion_draft / fact_direct / 普通三条路。
@@ -3456,7 +3487,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             answer_stream = _single_stream(_emo_out)
         elif _fast_stream is not None:
             record({"event": "output_mode", "mode": "fast_stream"})
-            answer_stream = _scrub_stream(_fast_stream)
+            answer_stream = _scrub_stream(
+                _book_on_finish(_fast_stream, owner, str(task or ""), turn_id, _booked)
+            )
         elif final_answer:
             if len(final_answer) <= FACT_ANSWER_MAX_CHARS:
                 record(
@@ -3686,6 +3719,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     answer_stream = _sg4.on_finish(answer_stream, _cf_fast)
             except Exception:
                 pass
+            # 记账：流式直出这条路没有走出口缓冲，也要记（一轮只记一次）
+            if final_answer:
+                _book_once(owner, final_answer, str(task or ""), turn_id, _booked)
+            else:
+                answer_stream = _book_on_finish(
+                    answer_stream, owner, str(task or ""), turn_id, _booked
+                )
+
             return {
                 "answer_stream": answer_stream,
                 "trace": trace,
@@ -3988,7 +4029,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
+            # 记账：用出口流水线之后的最终文本（用户真的看到的那句）
+            _book_once(owner, _out, str(task or ""), turn_id, _booked)
+
             answer_stream = _single_stream(_out)
+        else:
+            # 没走缓冲：流式直出，按原文本记账
+            _book_once(owner, final_answer, str(task or ""), turn_id, _booked)
 
         # 读完提问：她真的问了（有问号且提到书）才算问过；不阻塞流式
         try:

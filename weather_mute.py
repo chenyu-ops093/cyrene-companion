@@ -51,16 +51,48 @@ def _save(d: dict[str, list[float]]) -> None:
         pass
 
 
-def note(owner: str, reply: str) -> None:
+TURN_STATE = config.BASE_DIR / "weather_mute_turn.json"
+
+
+def _last_turn(owner: str) -> str:
+    try:
+        if TURN_STATE.is_file():
+            d = json.loads(TURN_STATE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return str(d.get(str(owner or "local")) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _set_last_turn(owner: str, turn_id: str) -> None:
+    try:
+        d = {}
+        if TURN_STATE.is_file():
+            raw = json.loads(TURN_STATE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                d = {str(k): str(v) for k, v in raw.items()}
+        d[str(owner or "local")] = str(turn_id)
+        TURN_STATE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def note(owner: str, reply: str, turn_id: str | None = None) -> None:
     t = str(reply or "")
     if not t:
         return
     if not any(w in t for w in _WORDS):
         return
-    d = _load()
     key = str(owner or "local")
+    # 同一轮重跑只计一次（2026-12-14）
+    if turn_id and _last_turn(key) == str(turn_id):
+        return
+    d = _load()
     d.setdefault(key, []).append(time.time())
     _save(d)
+    if turn_id:
+        _set_last_turn(key, str(turn_id))
 
 
 def count_recent(owner: str, hours: int = 24) -> int:
