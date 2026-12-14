@@ -1682,6 +1682,43 @@ def _():
         py_compile.compile(path, doraise=True)
 
 
+@check("上下文拼装: 每个 *_block 都真的被接进提示词")
+def _():
+    """抓「写了但没接上」——2026-12-14 之前连漏三次：
+    story_block / tell_story_block / now_block 都定义了，却从没出现在拼装里。
+    判据：每个 *_block 变量，除了它自己的赋值行，必须还有别的地方用到它。
+    """
+    import re as _re
+
+    src = (config.BASE_DIR / "context_builder.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    assigned = sorted({m for m in _re.findall(r"^\s*([a-z][a-z0-9_]*_block)\s*=", src, _re.M)})
+    assert len(assigned) > 20, f"只认出 {len(assigned)} 个 _block，扫描方式可能失效"
+
+    unused = []
+    for name in assigned:
+        # 注意用词边界：reading_now_block 里也含 "now_block"，
+        # 用子串判断会把漏接的 now_block 当成"已被使用"（第一次就踩过）。
+        pat = _re.compile(rf"\b{_re.escape(name)}\b")
+        used_outside_assign = False
+        for line in lines:
+            if not pat.search(line):
+                continue
+            stripped = line.strip()
+            # 自己那一行赋值：跳过
+            if _re.match(rf"{_re.escape(name)}\s*(=|\+=|-=|\*=)", stripped):
+                continue
+            m = _re.match(rf"{_re.escape(name)}\s*=\s*$", stripped)
+            if m:
+                continue
+            used_outside_assign = True
+            break
+        if not used_outside_assign:
+            unused.append(name)
+
+    assert not unused, "这些 _block 定义了却没接进拼装：" + "、".join(unused)
+
+
 # ===================== 汇总 =====================
 def main() -> int:
     width = max(len(name) for name, _, _ in RESULTS)
