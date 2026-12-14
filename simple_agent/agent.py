@@ -1090,6 +1090,9 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         stripper = ThinkStripper()
         started = time.time()
         emitted = ""
+        # 草稿长的时候先攒住整段再发：内容保留兜底（polish_guard）要看完整句，
+        # 不能边吐边改。草稿短（<40 字）照旧流式，不牺牲观感。
+        _hold = bool(draft_answer) and len(str(draft_answer)) >= 40
         _resp = None
         for _attempt in range(2):
             try:
@@ -1107,7 +1110,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
                     raise
                 emit({"event": "llm_retry", "error": str(_exc5)[:120]})
 
-        # 6. 过滤 <think> 标签（支持标签跨 chunk），一句一句吐出来
+        # 6. 过滤 <think> 标签（支持标签跨 chunk）
         for chunk in _resp:
             choices = getattr(chunk, "choices", None)
             if not choices:
@@ -1119,11 +1122,13 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             visible = stripper.feed(text)
             if visible:
                 emitted += visible
-                yield visible
+                if not _hold:
+                    yield visible
         tail = stripper.flush()
         if tail:
             emitted += tail
-            yield tail
+            if not _hold:
+                yield tail
 
         # 兜底：开了思考时偶尔只有思考没有正文 → 关掉思考再试一次
         if not emitted.strip() and think:
@@ -1149,17 +1154,55 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
                     visible = _stripper2.feed(text)
                     if visible:
                         emitted += visible
-                        yield visible
+                        if not _hold:
+                            yield visible
                 t2 = _stripper2.flush()
                 if t2:
                     emitted += t2
-                    yield t2
+                    if not _hold:
+                        yield t2
             except Exception:
                 pass
 
-        if not emitted.strip():
-            emitted = "人家在这儿呢，刚刚没说出话来。你再说一次，人家认真听。"
-            yield emitted
+        _empty = not emitted.strip()
+        if _empty:
+            emit({"event": "polish_empty"})
+            emitted = str(draft_answer or "").strip() or "人家在这儿呢，刚刚没说出话来。你再说一次，人家认真听。"
+
+        # 6.4 内容保留兜底：润色把草稿里的具体物删空了 → 重润一次；还不行用草稿
+        if _hold and not _empty and draft_answer:
+            try:
+                import polish_guard as _pg6
+
+                def _repolish(extra: str) -> str:
+                    _r6 = client.chat.completions.create(
+                        model=REPLY_MODEL,
+                        messages=_messages_for(prompt + "\n" + extra, None),
+                        temperature=0.4,
+                        stream=False,
+                        timeout=_timeout,
+                        extra_body=_think_extra(think),
+                    )
+                    try:
+                        _t6 = (_r6.choices[0].message.content or "").strip()
+                    except Exception:
+                        _t6 = ""
+                    return re.sub(r"(?s)<think>.*?</think>", "", _t6).strip()
+
+                _new6, _why6 = _pg6.keep_content(draft_answer, emitted, _repolish)
+                if _new6 and _new6 != emitted:
+                    emit(
+                        {
+                            "event": "polish_content_guard",
+                            "why": _why6,
+                            "draft_chars": len(str(draft_answer)),
+                            "before_chars": len(emitted),
+                            "after_chars": len(_new6),
+                        }
+                    )
+                    emitted = _new6
+            except Exception:
+                pass
 
         # 6.5 表情暗号保护：润色阶段容易把草稿里的 [暗号] 当成杂符号删掉，
         #     这里做一次确定性兜底——只要草稿带了暗号，最终回答就一定带上。
@@ -1168,7 +1211,8 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         if draft_code and not first_sticker_code(emitted) and emitted.strip():
             emitted += draft_code
             restored = True
-            yield draft_code
+            if not _hold:
+                yield draft_code
 
         emit(
             {
@@ -1181,13 +1225,11 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             }
         )
 
-        if stripper.text_out <= 0:
-            # 模型把内容全放进了 <think> 或者什么都没吐：给一个兜底回复，绝不留空气泡
-            emit({"event": "polish_empty"})
-            if draft_answer:
-                yield draft_answer
-            else:
-                yield "呜……人家刚刚走神了一下下，伙伴可以把刚才的话再说一遍吗？"
+        if _hold:
+            yield emitted
+        elif _empty:
+            # 非缓冲模式下这段还没吐过（上面流式没吐任何字），现在补发
+            yield emitted
     except Exception as exc:
         get_logger().warning("润色阶段失败：%s", exc)
         emit({"event": "polish_failed", "error": str(exc)[:300]})
@@ -3793,6 +3835,19 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     _out = _stage("lyric_guard", _out, _lg2.guard(task, _out), "歌词/引文编造拦截")
                 else:
                     _stage("lyric_guard", _out, _out, "没问歌词", skip=True)
+            except Exception:
+                pass
+            # ②.5 书里的引文：歌词/书摘库都没收录的「引文」改说"大意是"，
+            #      不许把转述冒充成原文（2026-12-14：狐狸那句先引后认错）
+            try:
+                import quote_guard as _qg3
+
+                _q_text, _q_changed = _qg3.guard(_out, task or "", history or [])
+                if _q_changed:
+                    _out = _stage("quote_guard", _out, _q_text, f"引文库外×{len(_q_changed)}→大意是")
+                    record({"event": "quote_paraphrased", "n": len(_q_changed)})
+                else:
+                    _stage("quote_guard", _out, _out, "引文都在库里", skip=True)
             except Exception:
                 pass
             # ③ 访客/群聊：去掉私事

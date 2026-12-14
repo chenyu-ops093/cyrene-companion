@@ -43,6 +43,7 @@ REWRITE = [
     ("群聊/访客脱敏", "去掉伙伴/私事", "guest_mode.scrub_answer"),
     ("话题消音", "删含消音话题的句子", "topic_mute.scrub"),
     ("歌词核对", "引号改字 → 换回原文", "lyrics.all_lines_text 校验"),
+    ("书里的引文", "库外引文 → 改说「大意是」", "quote_guard.guard"),
     ("来历清洗", "删越界说法", "_clean_lore_answer"),
     ("补表情暗号", "没带 [xxx] 就补", "ensure_sticker"),
     ("改冷", "第 3 档起太软就重写", "_cold_rewrite"),

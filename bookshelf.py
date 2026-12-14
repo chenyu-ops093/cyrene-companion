@@ -936,3 +936,35 @@ def mark_user_read(book_id: str, idx: int | None = None) -> dict:
     data["books"][book_id] = meta
     _save_index(data)
     return make_questions(book_id, idx)
+
+
+_ALL_TEXT_CACHE: dict = {"stamp": None, "text": ""}
+
+
+def all_text() -> str:
+    """所有已入库章节的正文拼起来（给"引文核对"用，只读）。
+
+    一本书几十章、每章几千字，所以读一次就缓存；books_index.json 变了才重读。
+    """
+    try:
+        stamp = INDEX_FILE.stat().st_mtime
+    except OSError:
+        stamp = None
+    if _ALL_TEXT_CACHE.get("stamp") == stamp and _ALL_TEXT_CACHE.get("text"):
+        return _ALL_TEXT_CACHE["text"]
+    data = _load_index()
+    parts: list[str] = []
+    for meta in (data.get("books") or {}).values():
+        for ch in meta.get("chapters") or []:
+            path = _library_dir() / str(meta.get("id") or "") / str(ch.get("file") or "")
+            if not path.is_file():
+                continue
+            try:
+                parts.append(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+    text = "\n".join(parts)
+    _ALL_TEXT_CACHE["stamp"] = stamp
+    _ALL_TEXT_CACHE["text"] = text
+    return text
+
