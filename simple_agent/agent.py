@@ -995,7 +995,7 @@ def sticker_rule_for_polish() -> str:
     )
 
 
-def generate_xilian_reply(task, observations, history, draft_answer=None, turn_id=None, on_event=None, image=None, think=False):
+def generate_xilian_reply(task, observations, history, draft_answer=None, turn_id=None, behavior=None, on_event=None, image=None, think=False):
     """根据工具执行的结果，用昔涟的口吻流式生成最终回答（支持草稿优先级）。
 
     这是一个生成器；内部已做异常兜底，迭代过程中不会抛异常。
@@ -1076,6 +1076,13 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
             + style_block
             + "\n\n"
             + draft_block
+            + (
+                f"【这一轮定下的交流方式】{behavior}（表达时往这个方向靠："
+                "comfort 接住他的情绪 / share 说一点自己的 / tease 逗他 / extend 推进一步 / "
+                "observe 说他注意到的细节 / answer 普通回应）\n"
+                if behavior and str(behavior).strip() not in ("", "answer")
+                else ""
+            )
             + history_str
             + f"\n伙伴刚才说：{task}\n工具结果：{obs_str}\n\n"
             + _rules
@@ -1636,6 +1643,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         pass
     _dump_ctx: dict = {}
     _booked: dict = {"done": False}   # 记账一轮只做一次（2026-12-14）
+    _beh = "answer"   # 这一轮的交流方式（默认 answer）；快速路径会先用到它
 
     # 群里会把上下文拼在同一段文字里；上传文件会把正文拼在后面。
     # 判定只看"真正对他说的那句话"，不看上下文、也不看文件正文。
@@ -2746,7 +2754,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     on_event=record,
                     image=image,
                     think=_think,
-                )
+                 behavior=_beh)
                 break
 
 
@@ -2884,18 +2892,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if kind == "tool":
                 call_key = f"{tool_name}:{json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
                 tool_started = time.time()
-                # 同一个工具连续调用太多次：args 不同也拦住（比如反复存同一条收藏）
+                # 同一个工具连续调用太多次（放宽到 5 次：args 不同也算 —— 读三章这种合用法会被误拦）
                 tool_streak = state.setdefault("tool_streak", {"name": None, "count": 0})
                 if tool_streak.get("name") == tool_name:
                     tool_streak["count"] = int(tool_streak.get("count", 0)) + 1
                 else:
                     tool_streak["name"] = tool_name
                     tool_streak["count"] = 1
-                if tool_streak["count"] > 2:
+                if tool_streak["count"] > 4:
                     obs = {
                         "ok": False,
                         "error": "tool_streak_limit",
-                        "hint": f"{tool_name} 已经连续调用 3 次了，别再用它，直接用 final 回答伙伴。",
+                        "hint": f"{tool_name} 已经连续调用 5 次了，别再用它，直接用 final 回答伙伴。",
                     }
                     observations.append(obs)
                     record({"step": step + 1, "event": "tool_streak_limit", "tool": tool_name})
@@ -3545,7 +3553,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                         final_answer,
                         turn_id=turn_id,
                         on_event=record,
-                    )
+                     behavior=_beh)
                 else:
                     record(
                         {
@@ -3598,7 +3606,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             record({"event": "output_mode", "mode": "polish_from_observations"})
             answer_stream = generate_xilian_reply(
                 task, observations, history, None, turn_id=turn_id, on_event=record, image=image, think=_think
-            )
+            , behavior=_beh)
 
         record(
             {
