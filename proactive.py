@@ -123,7 +123,7 @@ def decide(owner: str, now: datetime | None = None) -> dict:
 _SCENES = {
     "morning": "现在是{clock}，天刚亮没多久，伙伴还没来找你。",
     "night": "现在是{clock}，已经很晚了，伙伴今天还没跟你说过话。",
-    "miss_you": "现在是{clock}，伙伴已经好几天没来了。",
+    "miss_you": "现在是{clock}，伙伴已经两天多没来了。",
 }
 
 

@@ -309,6 +309,32 @@ def compose(reason: str, owner: str = OWNER, session_id: str = "") -> str:
         "missing": "伙伴有一阵子没跟你说话了，你有点想他，想轻轻问一句。",
     }.get(reason, "你想跟伙伴说句话。")
 
+    # 她得知道"隔了多久"才可以不说错；而且**不能把隔了多久说出口**
+    idle_line = ""
+    if reason == "missing":
+        try:
+            _sid = session_id or latest_session_id(owner)
+            _lu = last_user_message_at(_sid) if _sid else None
+            if _lu:
+                _mins = (_now() - _lu).total_seconds() / 60
+                if _mins < 360:
+                    _hu = f"大概 {max(1, round(_mins / 60))} 个小时"
+                elif _mins < 24 * 60:
+                    _hu = f"大概 {max(1, round(_mins / 60))} 个小时"
+                else:
+                    _hu = f"大概 {max(1, round(_mins / 60 / 24))} 天"
+                scene = (
+                    f"伙伴{_hu}没出声了（他多半只是忙了一阵子，不是好几天没来）。"
+                    "你有点想他，想轻轻搭一句。"
+                )
+                idle_line = (
+                    "【关于时间】不许写出你算不准的时间词：不要说「这些天」「好几天」「好久没见你」"
+                    "「你怎么不说话了」「为什么不理人家」这类话——你只知道他隔了一阵子没出声，"
+                    "别把间隔说出口；最多轻轻问一句「在忙吗」「吃了吗」这种当下的话。\n"
+                )
+        except Exception:
+            idle_line = ""
+
     # 她今天的样子 + 具体生活细节（让问候不空泛）
     _day_line = ""
     try:
@@ -343,6 +369,7 @@ def compose(reason: str, owner: str = OWNER, session_id: str = "") -> str:
         + _day_line
         + _now_hint()
         + f"【场景】{scene}\n"
+        + idle_line
         + (f"【你们刚才聊到】\n{context}\n" if context else "")
         + "【要求】只写一句话，20~40 个字，直接给这句话；"
         + "**不要重复你最近说过的句子**（下面【你们刚才聊到】里你自己的话，就是不能照抄的）；"
