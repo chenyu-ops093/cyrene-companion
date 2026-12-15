@@ -690,6 +690,15 @@ class ContextBuilder:
         except Exception:
             gap_block = ""
 
+        # 1.495 上一次说话：真实时间 + 内容（她得知道"上次是什么时候、说了什么"）
+        last_talk_block = ""
+        try:
+            import last_talk as _lt
+
+            last_talk_block = _lt.hint(session_id, str(task or ""))
+        except Exception:
+            last_talk_block = ""
+
         # 1.50 指代锚：代词看**最近几条**，不是只看上一句
         anchor_block = ""
         try:
@@ -1808,7 +1817,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{usage_block}{now_block}{gap_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{usage_block}{now_block}{gap_block}{last_talk_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，

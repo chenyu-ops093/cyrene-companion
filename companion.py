@@ -299,6 +299,18 @@ def _recent_hers(session_id: str, limit: int = 8) -> list[str]:
         return []
 
 
+
+
+def _last_talk(session_id: str) -> str:
+    """上一次说话的真实时间与内容（主动开口时也得知道）。"""
+    try:
+        import last_talk as _lt
+
+        return _lt.hint(session_id, "")
+    except Exception:
+        return ""
+
+
 def compose(reason: str, owner: str = OWNER, session_id: str = "") -> str:
     """让模型写一句主动关心；失败就用兜底句。"""
     fallback = random.choice([FALLBACK.get(reason, FALLBACK["missing"])])
@@ -369,6 +381,7 @@ def compose(reason: str, owner: str = OWNER, session_id: str = "") -> str:
         + _day_line
         + _now_hint()
         + f"【场景】{scene}\n"
+        + _last_talk(session_id or latest_session_id(owner))
         + idle_line
         + (f"【你们刚才聊到】\n{context}\n" if context else "")
         + "【要求】只写一句话，20~40 个字，直接给这句话；"
