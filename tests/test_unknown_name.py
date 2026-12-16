@@ -68,6 +68,22 @@ class LoreQueryTest(unittest.TestCase):
         self.assertEqual(M._lore_query_for("昔涟是谁"), "昔涟是谁")
         self.assertEqual(M._lore_query_for("讲讲哀丽秘榭"), "讲讲哀丽秘榭")
 
+    def test_self_question_detection(self):
+        import memory_rag as M
+
+        self.assertTrue(M._lore_self_question("你是谁"))
+        self.assertTrue(M._lore_self_question("你的真名是什么"))
+        self.assertFalse(M._lore_self_question("推荐一首歌"))
+        self.assertFalse(M._lore_self_question("翁法罗斯是什么地方"))
+
+    def test_anchor_requires_shared_entity_or_chars(self):
+        import memory_rag as M
+
+        doc = "昔涟在过去三千万次轮回里，为德谬歌留下故事"
+        self.assertFalse(M._lore_anchor_ok("推荐一首歌", doc))
+        self.assertTrue(M._lore_anchor_ok("翁法罗斯是什么地方", "翁法罗斯是…"))
+        self.assertTrue(M._lore_anchor_ok("德谬歌是谁", doc))
+
 
 if __name__ == "__main__":
     unittest.main()

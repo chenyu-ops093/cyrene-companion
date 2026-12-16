@@ -159,6 +159,22 @@ _LEX_STOP = frozenset(
 )
 
 
+def _lore_self_question(query: str) -> bool:
+    """这句问的是她自己吗（补了「昔涟」前缀就算）。"""
+    q = (query or "").strip()
+    return bool(q) and _lore_query_for(q) != q
+
+
+def _lore_anchor_ok(query: str, doc: str) -> bool:
+    """设定卡和原问句有没有锚：实体词命中，或至少一个双字重合。"""
+    q = str(query or "")
+    d = str(doc or "")
+    for e in _ENTITY_TERMS:
+        if e in q and e in d:
+            return True
+    return _lexical_overlap(q, d) >= 1
+
+
 def _lore_query_for(query: str) -> str:
     """lore 检索用的 query：第二人称问句补「昔涟」帮向量命中；
     但问句点了别人的名字（"你认识流萤吗"）就不补 —— 补了之后跟自己的设定卡
@@ -648,6 +664,9 @@ class MemoryRAG:
                 self.lore_collection, _lq, n_lore, gate=None, max_distance=1.30,
                 entity_query=lore_query,
             )
+            # 2026-12-16 通用相关性闸：不是问她自己、又没有任何锚的卡 → 不收
+            if lore_docs and _lq == lore_query:
+                lore_docs = [d for d in lore_docs if _lore_anchor_ok(lore_query, d)]
             # 去重：同一段内容（或开头 20 字一样）只留一次，别让两张同源卡互相挤位置
             _seen, _uniq = set(), []
             for _d in lore_docs:
