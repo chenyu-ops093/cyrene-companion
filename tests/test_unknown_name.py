@@ -49,5 +49,25 @@ class KnownTest(unittest.TestCase):
         self.assertIn("包括你自己", h)
 
 
+class LoreQueryTest(unittest.TestCase):
+    """问句里点了别人的名字，lore 检索就不该补「昔涟」。"""
+
+    def test_no_prefix_when_other_name(self):
+        import memory_rag as M
+
+        self.assertEqual(M._lore_query_for("你认识流萤吗"), "你认识流萤吗")
+
+    def test_prefix_kept_for_self_question(self):
+        import memory_rag as M
+
+        self.assertEqual(M._lore_query_for("你的真名是什么"), "昔涟 你的真名是什么")
+
+    def test_no_double_prefix(self):
+        import memory_rag as M
+
+        self.assertEqual(M._lore_query_for("昔涟是谁"), "昔涟是谁")
+        self.assertEqual(M._lore_query_for("讲讲哀丽秘榭"), "讲讲哀丽秘榭")
+
+
 if __name__ == "__main__":
     unittest.main()
