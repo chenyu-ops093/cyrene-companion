@@ -1122,6 +1122,23 @@ class ContextBuilder:
                 history=history,
             )
 
+        # 1.4 问到的名字不在设定里：别把最近的设定顶上去，直说不认识（2026-12-16）
+        unknown_name_block = ""
+        try:
+            import unknown_name as _unn
+
+            _u = _unn.detect(str(task or ""), history)
+            if _u.get("name") and not _unn.is_known(_u["name"]):
+                unknown_name_block = _unn.hint(_u["name"])
+                if isinstance(retrieval, dict):
+                    for _k in (
+                        "lore", "recollection", "opinion", "reading",
+                        "book", "book_view", "lines", "principle", "memory",
+                    ):
+                        retrieval[_k] = ""
+        except Exception:
+            unknown_name_block = ""
+
         # 记忆过滤：她自己那一半被复述过就别再喂回去（"人家挑花束的时候…"）
         try:
             if isinstance(retrieval, dict) and (retrieval.get("memory") or ""):
@@ -1530,6 +1547,8 @@ class ContextBuilder:
                 "（上面这些是你**确实记得**的。**写到了的就正常说**，别缩成“记不清”；但**不许为了解释世界结构自己造比喻**（比如把翁法罗斯说成“一棵大树”）——讲感受、讲你记得的场景可以，讲设定只按上面写的来。地点长什么样、"
                 "那里有什么东西、谁做过什么、数字和时间——只有上面写到的才能说。"
                 "没写到就直说「这个人家记不清了」，不要为了画面感补一个听起来像真的。）\n"
+                "被问到一个**名字**（人/角色/地方），而上面这些里没出现这个名字 → "
+                "直说「人家不认识 / 没听说过」，不要拿上面别的人来顶，也不要把自己的来处说成是他。）\n"
                 "</lore>\n"
             )
         # 地点类追问：从写死的清单里挑一件还没讲过的（防止她现编湖、风铃、木箱）
@@ -1817,7 +1836,7 @@ class ContextBuilder:
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"
-            f"{care_block}{usage_block}{now_block}{gap_block}{last_talk_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
+            f"{care_block}{usage_block}{now_block}{gap_block}{last_talk_block}{unknown_name_block}{refuse_block}{promise_block}{story_block}{recall_block}{tell_story_block}{prefs_block}{weather_mute_block}{anchor_block}{deeds_block}{intents_block}{group_public_block}{guest_block}{still_hurt_block}{still_cold_block}{conflict_block}{next_detail_block}"
         )
         # 先结算上一轮（2026-11-23）：他这句可能是在回答她上一轮问的问题。
         # 起因：她问"是想撒娇，还是真有事"，他答"撒个娇啦"，
