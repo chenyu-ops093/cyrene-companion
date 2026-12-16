@@ -1562,6 +1562,20 @@ def _build_turn_deco(task: str, history, session_id, owner) -> str:
     return "".join(parts[:2])
 
 
+def _quote_needs_buffer(text: str) -> bool:
+    """草稿里有没有需要核对的引文（6~80 字，三种引号都算）。
+
+    有引文就得走缓冲出口流水线（quote_guard 在那一节里）；
+    否则普通轮次的"流式提前返回"会绕过引文核对（2026-12-16 评审指出、已确认）。
+    """
+    try:
+        import quote_guard as _qg
+
+        return bool(text and _qg.QUOTE_RE.search(str(text)))
+    except Exception:
+        return False
+
+
 def _book_after_exit(owner, text, task="", turn_id=None) -> None:
     """文本相关的记账：**必须在出口流水线之后调用**。
 
@@ -3651,7 +3665,11 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             _promise_trim_needed = False
 
-        _need_buffer = bool(_guest_flag or _in_group or _pol or _promise_trim_needed or _lyric_q or _lore_q)
+        _quote_risky = _quote_needs_buffer(str(locals().get("final_answer") or ""))
+        _need_buffer = bool(
+            _guest_flag or _in_group or _pol or _promise_trim_needed
+            or _lyric_q or _lore_q or _quote_risky
+        )
 
         # 一致性守卫只在"有风险"的轮次强制缓冲：
         # 冷/倦/拒绝/称呼/禁词 —— 这些正是润色可能改软、改甜、改口的地方。
@@ -3853,6 +3871,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 or _pol
                 or _pending_next_lines
                 or _spicy_lv >= 2
+                or locals().get("_quote_risky")
             )
         except Exception:
             _need_buf = True  # 判断不出来就保守缓冲，安全优先

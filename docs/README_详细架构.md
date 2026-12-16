@@ -32,28 +32,44 @@
 
 ## 2. 一轮对话的完整链路（数据流）
 
-```
-入口（三选一）
-  ├─ app.py             Streamlit 桌面版（st.session_state 过程式主流程）
-  ├─ chat_service.py    后端 API / 小程序（stream_turn 生成器）
-  └─ qq_bridge.py       QQ（NapCat / OneBot 反向 HTTP，群聊带说话人标注）
+> 三条入口**没有统一的适配层**：只有 API 走了 `chat_service.stream_turn` 这层包装，
+> 桌面版和 QQ 都是自己调 `react()` 并自己写收尾（落库 / 写记忆 / 总结）。
 
-   ↓ 都落到同一个核心
+```
+入口（三选一，各自落到 react）
+  ├─ app.py             Streamlit 桌面版 → 直接调 react()；落库/记忆/总结自己写
+  ├─ chat_service.py    API / 小程序 → stream_turn() 包一层：
+  │                       幂等检查(client_id) → 落 user 消息 → react → 收流 →
+  │                       落 assistant 消息 → rag.add_memory → maybe_summarize
+  │                       （收尾在 finally 里：中途断流也落已有内容）
+  └─ qq_bridge.py       QQ（NapCat / OneBot）→ 直接调 react()；add_message / 记忆自己写
+
+   ↓ 三条都落到同一个核心
 simple_agent/agent.py : react(task, history, session_id, owner, image)
-   1. 组装 prompt     → context_builder.ContextBuilder().build(...)
-   2. 模型出 JSON 决策 →  type=tool / type=final + behavior + facts + 状态标记
-   3. 工具循环         →  若 type=tool：run_tool(name, args) 得到 Observation，
-                           把结果塞回上下文再要下一次 JSON（最多 max_steps）
-   4. 草稿            →  最终 JSON 的 answer
-   5. 润色（可选）     →  第二遍只改语气，不改内容
-   6. 一致性守卫       →  consistency.apply(draft, final)  —— 拒绝被软化/冷被补♪/禁词 → 退回草稿
-   7. 出口后处理        →  weather_mute / story_log / promise_ledger / memory_candidates /
-                           version_scrub / childhood_trim / book_promise_trim …
-   8. 输出             →  answer_stream（流式）
-   9. 落库             →  session_store.add_message + rag.add_memory + maybe_summarize
+   1. 组装 prompt      → context_builder.ContextBuilder().build(...)
+   2. 模型出 JSON 决策  → type=tool / type=final + behavior + facts + 状态标记
+   3. 工具循环          → type=tool：run_tool(name, args) → Observation →
+                          塞回上下文再要下一次 JSON（≤ max_steps）
+   4. 出草稿/输出路径    → **按场景选**（不是固定走两段式）：
+                            emotion_draft   情绪/被刺轮次：草稿直发，不二次润色
+                            fast_stream     开了快速通道：直接流式（第二遍生成）
+                            fact_direct     短答（≤ 阈值）：草稿直发，不润色
+                            polish          长答/需润色：第二遍只改语气
+                            polish_from_observations  没有 final_answer 时由观察重建
+   5. 出口改写          → 见 4.2：只在**需要缓冲**的轮次里跑（引文/歌词/访客/群聊/
+                          政治/承诺限频/来历/冷…）；其余轮次走"提前返回"的流式直发
+   6. answer_stream    → 流式输出
+
+   7. 生成中写回（在 react 里，返回 stream 之前或流结束时）：
+        facts（_learn_facts）、记忆候选（memory_candidates）、关系称呼/拒绝（relationship）、
+        承诺/天气/故事计数（_book_after_exit）
+   8. 回复后写回（由入口自己完成，**不在** react 里）：
+        落 messages、长期聊天记忆 rag.add_memory、阶段总结 maybe_summarize
 ```
 
 **关键点：** `react` 保证不抛异常，任何一步出错都兜底返回，不会让一轮对话整体崩掉。
+
+**已知不一致：** 桌面版与 API 的收尾（落库/记忆/总结）是两套实现，尚未统一入口。
 
 ---
 
@@ -135,6 +151,10 @@ simple_agent/agent.py : react(task, history, session_id, owner, image)
 
 ### 3.7 承诺体系（多条防线）
 
+> **目前有两套并存**：本节主要描述 `promise_ledger`（"答应过他的事"的账）；
+> 另一套 `intents`（旧表 `intents`，管她自己的未完成事项：到期提醒 + 影响她看什么做什么）
+> 也在跑，职责有重叠，尚未合并 —— 见第 6 节待办。
+
 | 文件 | 职责 | 实现要点 |
 | --- | --- | --- |
 | `promise_ledger.py`（389 行） | 承诺台账 v2 | SQLite `promises` 表：`kind`（once/conditional）、`condition`、`due_at`、`mentions`。**once** 7 天没做提示“要么讲要么算了”、14 天自动 `lapsed`；**conditional**（等读完…）不算欠账、最多 3 天提一次；读书类条件承诺直接不记账；同类（讲/唱/去/给）只提醒一次；文本先剥应答外壳、>40 字或带破折号/冒号不算承诺 |
@@ -169,7 +189,7 @@ simple_agent/agent.py : react(task, history, session_id, owner, image)
 
 ### 3.11 工具（给她调用的能力）
 
-`simple_agent/tools.py` 是工具注册表：`get_time / calculator / get_weather / read_file / search_web / search_music / search_video / start_focus / listen_music / read_book_passage / list_book_shelf` 等。每个工具有 `fn + desc + args + input_model`（pydantic 校验参数），**只执行白名单内的函数，模型不能指定任意函数名**。
+`simple_agent/tools.py` 是工具注册表：`get_time / calculator / get_weather / read_file / search_web / search_music / search_video / start_focus / listen_music / read_book_passage / list_book_shelf` 等共 19 个。**工具采用白名单，只执行表内的函数，模型不能指定任意函数名**；其中 **16 个配置了 `input_model`，执行前做 Pydantic 参数校验**；`decode_text`、`search_video`、`list_book_shelf` 这 3 个还没有完整参数模型（见第 6 节待办）。
 
 ### 3.12 打包 / 发布 / 体检
 
@@ -201,9 +221,20 @@ simple_agent/agent.py : react(task, history, session_id, owner, image)
 
 `_normalize_decision` 兼容 `action/kind/role/tool_name/content/text` 等写法。`behavior` 是六选一：`answer / comfort / share / tease / extend / observe`，非法值退回 `answer` 并记 `behavior_invalid`。
 
-### 4.2 两段式输出 + 一致性守卫
+### 4.2 输出阶段的多道守卫（不是一条线）
 
-决策层先出**草稿**（事实/立场/拒绝稳），可选润色层只改语气；`consistency.apply` 在出口处比一次，拒绝被软化、冷被补♪、禁词、空终稿都退回草稿。这解决了“第二遍润色把拒绝改软、把冷改甜”的漂移。
+守卫不是集中在单一出口，而是**由多个输出阶段共同负责**：
+
+| 阶段 | 负责什么 | 覆盖范围 |
+| --- | --- | --- |
+| 决策后、分支前 | `version_scrub` / `time_word_fix` / `somber_trim` / `childhood_trim` / `empty_promise_trim` / `recall_repair` / 表情剥离 | 所有路径 |
+| 缓冲出口流水线（`_need_buf`） | `care_trim` / `lyric_guard` / `quote_guard` / `guest_scrub` / `lore_clean` / `political` / `next_lines` / `cold_rewrite` / `lyrics_fixup`、`topic_mute` | 仅"需要缓冲"的轮次（引文/歌词/访客/群聊/政治/承诺限频/来历/冷…） |
+| 润色后 | `consistency.apply`（拒绝被软化 / 冷被补♪ / 禁词 / 空终稿 → 退回草稿） | 走了润色、用工具、冷/倦、问称呼、话里带拒绝词等"有风险"的轮次 |
+
+**覆盖范围**：`_need_buffer` 和 `_consistency_risky` 都为假时，会走"提前返回"的流式直发，绕过缓冲流水线。**已修（2026-12-16）**：草稿里只要出现待核对的引文（6~80 字，三种引号都算），就强制缓冲（`_quote_needs_buffer`），普通轮次不会再绕过引文核对。仍未覆盖的一条：`fast_stream` 快速通道（默认关）没有草稿可预检，引文核对仍可能漏。
+
+一句"两段式"不能概括全部：润色是**可选**的，短答（`fact_direct`）、情绪轮（`emotion_draft`）、
+快速通道（`fast_stream`）都不经过第二遍。
 
 ### 4.3 记忆三层 + 候选审核
 
@@ -214,6 +245,14 @@ simple_agent/agent.py : react(task, history, session_id, owner, image)
 ```
 
 模型提的候选走 `memory_candidates`：**推测 ≠ 事实**，`user_inferred` 置信度被压到 ≤0.6 且不自动入库。
+
+**写入分两处，别混**：
+
+```
+回复后（入口收尾）：  messages 落库、长期聊天记忆 rag.add_memory、阶段总结 maybe_summarize
+生成中（react 里）：  facts（_learn_facts）、记忆候选（memory_candidates）、
+                      关系称呼/拒绝（relationship）、承诺/天气/故事计数（_book_after_exit）
+```
 
 ### 4.4 多用户隔离
 
@@ -307,6 +346,24 @@ simple_agent/agent.py : react(task, history, session_id, owner, image)
 
 14. **书的分部章节号容易混**
     `小王子三部曲` 第 19 章标题是“风沙星辰 (6)”，她曾把“第6章”和“整本第6章”混说。已加口径提示，但 `books_index` 的章标题本身带 `(N)`，仍是易混点。
+
+### 6.1 · 2026-12-16 复核（评审带出的代码侧待办）
+
+1. **（优先排查）流式提前返回会不会绕过一致性/引文检查 —— 已确认，也修了**
+   不需要缓冲、也没有一致性风险的普通轮次会走"提前返回"的流式直发，绕过 `quote_guard`、
+   `care_trim` 等缓冲流水线：普通闲聊里若有"书里没收录的「引文」"，这一步拦不到
+   （问"原句/引号/歌词"时会触发缓冲，所以只有不触发关键词的轮次会漏）。
+   已修：草稿里只要出现待核对的引文，就强制缓冲（`_quote_needs_buffer`），
+   加在 `_need_buffer` 与 `_need_buf` 两个门上；补了 `tests/test_quote_gate.py`（5 条）。
+   仍未覆盖：`fast_stream`（默认关）没有草稿可预检。
+
+2. **逐步统一入口**：桌面版 `app.py` 与 API `chat_service` 的收尾各写一套
+   （落库 / 记忆 / 总结），行为已经有分叉（见第 2 节）。
+
+3. **补齐校验**：给没有 `input_model` 的 3 个工具（`decode_text` / `search_video` /
+   `list_book_shelf`）补参数模型。
+
+4. **长期整理**：`promise_ledger` 与 `intents` 两套承诺生命周期的职责合并或明确分工。
 
 ---
 
