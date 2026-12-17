@@ -587,6 +587,40 @@ def _accept_fact(key: str, value: str, task: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _wants_quiet(task: str) -> bool:
+    """他说想安静 / 暂时不想说了吗。"""
+    t = str(task or "")
+    return any(
+        w in t
+        for w in (
+            "想安静", "安静一会儿", "安静一会", "想静静", "让我静静",
+            "想一个人待", "先别说话", "别问了", "有点烦，不说原因",
+        )
+    )
+
+
+def _looks_like_correction(task: str) -> bool:
+    """他这一句是在纠正之前的说法吗（看错了 / 其实是 / 改到…）。"""
+    t = str(task or "")
+    return any(
+        w in t
+        for w in (
+            "看错", "说错", "记错", "搞错", "纠正", "改口", "改期", "改到", "改在",
+            "推迟", "延期", "其实是", "应该是", "不对的是", "弄错了",
+        )
+    )
+
+
+def _origin_from_task(task: str) -> str:
+    """这一轮学到的事实来自现实、梦，还是一起编的（写库时带上，召回时能说清）。"""
+    t = str(task or "")
+    if any(w in t for w in ("梦里", "梦见", "做梦", "梦到", "梦中")):
+        return "dream"
+    if any(w in t for w in ("编的", "编个", "编了", "假设", "假如", "假装", "想象", "逗你玩", "开玩笑")):
+        return "invented"
+    return "user"
+
+
 def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "") -> None:
     """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
 
@@ -630,7 +664,11 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
         try:
             import facts_apply as _fa
 
-            res = _fa.apply(owner or "local", learned, turn_id)
+            res = _fa.apply(
+                owner or "local", learned, turn_id,
+                origin=_origin_from_task(task),
+                correction=_looks_like_correction(task),
+            )
         except Exception:
             res = {"saved": {}, "conflicts": {}}
         saved = res.get("saved") or {}
@@ -648,6 +686,8 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
         if saved:
             get_logger().info("记下了关于伙伴的事实: %s", saved)
             record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
+        for _k in (res.get("corrected") or []):
+            record({"step": "fact_corrected", "event": "fact_corrected", "key": _k})
         if res.get("conflicts"):
             try:
                 import fact_judge as _fj
@@ -2151,11 +2191,41 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             _repeat_tip = ""
 
+        # 他没想讲的私事：记一笔，接下来一轮里只提醒"别追问、别猜、别暗示"（P1-I）
+        _privacy_hint = ""
+        try:
+            import privacy_space as _ps
+
+            _ps.note(owner or "local", task)
+            if not _crisis_now:
+                _privacy_hint = _ps.hint(owner or "local")
+            if _privacy_hint:
+                record({"event": "privacy_hint"})
+        except Exception:
+            _privacy_hint = ""
+
+        # 他说想安静 / 暂时不想说：一句短的就好，不解释自己会怎么陪、不追问（P1-J）
+        _quiet_ask = ""
+        try:
+            if _wants_quiet(task):
+                _quiet_ask = (
+                    "\n\n【他想静静】他说想安静 / 暂时不想说：应一声短的就好"
+                    "（不追问原因，不解释自己会怎么陪，也别连着安抚）。"
+                    "他重新开口、换话题时，跟着他的新话题走。\n"
+                )
+                record({"event": "quiet_ask"})
+        except Exception:
+            _quiet_ask = ""
+
         for step in range(steps):
             state["steps"] = step + 1
             # 伙伴说"记住这个"时，明确提醒她调用 save_favorite（关思考后模型有时会漏）
             _REMEMBER_WORDS = ("记住", "记一下", "记下", "记着", "别忘了", "帮我记")
             _task_for_prompt = task_full if task_full else task
+            if locals().get("_privacy_hint"):
+                _task_for_prompt += _privacy_hint
+            if locals().get("_quiet_ask"):
+                _task_for_prompt += _quiet_ask
             if locals().get("_ly_hint"):
                 _task_for_prompt = _task_for_prompt + _ly_hint
             # 追问：他还在问刚才那件事 → 换一件没说的说，别重复
@@ -2497,21 +2567,29 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 _book_ask_item = None
 
             # 记忆回访：想起他前阵子说的事（低频，接得上才提）
+            # 他刚说了有件事不想讲 → 这一轮不回访、不绕着提（P1-I）
             _recall_item = None
-            try:
-                import memory_recall as _mr
+            if not locals().get("_privacy_hint"):
+                try:
+                    import memory_recall as _mr
 
-                _recall_item = _mr.pick(
-                    task or "",
-                    owner or "local",
-                    group=bool(_in_group),
-                    emo=bool(_emo_early),
-                )
-                if _recall_item:
-                    _task_for_prompt += _mr.hint(_recall_item)
-                    record({"event": "recall_pick", "kind": _recall_item.get("kind"), "days": _recall_item.get("days")})
-            except Exception:
-                _recall_item = None
+                    _recall_item = _mr.pick(
+                        task or "",
+                        owner or "local",
+                        group=bool(_in_group),
+                        emo=bool(_emo_early),
+                    )
+                    if _recall_item:
+                        _task_for_prompt += _mr.hint(_recall_item)
+                        record(
+                            {
+                                "event": "recall_pick",
+                                "kind": _recall_item.get("kind"),
+                                "days": _recall_item.get("days"),
+                            }
+                        )
+                except Exception:
+                    _recall_item = None
 
             # 话题消音：最近说过太多次的事，这轮别再提
             try:

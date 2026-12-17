@@ -37,7 +37,7 @@ RULES = {
 版本号处理 · _scrub_versions|草稿和快速流，事件只统计草稿|version_scrub|p1e|不可误改事实
 来历回答去元信息|二次缓冲，问题命中两层关键词|@lore_clean|p1e|不可
 歌词编造拦截 · lyric_guard|二次缓冲，命中歌词问题|@lyric_guard|无|不可
-引文核验 · quote_guard|二次缓冲，草稿长引文会要求缓冲|@quote_guard|quote_gate、polish_quote_guard|不可
+引文核验 · quote_guard|二次缓冲，引文带来源断言才核对（P1-G）|@quote_guard|quote_gate、polish_quote_guard、p1g_quotes|不可
 补给已查证的后续歌词|二次缓冲，有待补原文|@next_lines|无|不可
 歌词逐字比对与替换|二次缓冲，有歌词提示和引号|@lyrics_fixup|部分 lyrics_match|不可
 白天纠正错误的今晚措辞|草稿，符合时段判定|time_word_fix|无|不可
@@ -55,12 +55,16 @@ RULES = {
 按最终文本提交已讲故事和一次性台词|主生成流正常读完，不含提前返回|-|p0_fixes、P1A|不可
 按用户和会话隔离检索|常规检索，shared 与 session|-|P1A、部分 rag|不可
 上一轮时间与内容排除本轮|决策装配 · timegap、last_talk|-|last_talk、P1A|不可
+事实来源要带（梦/想象/现实）|写事实时标 origin，提示词注明|-|p1h_facts_origin|不可
+事实纠正优先于合并|他明说看错/改期时（P1-H）|fact_corrected|p1h_facts_origin|不可
 """,
 "行为": """
 事实安全优先于边界、人格与语气|决策与润色共用 persona.PRIORITY_LINE|-|p1_p2|服从高优先级
 关系阶段、冷却与称呼|关系装配与状态更新|-|relationship_advance、p1_p2|按关系状态
 保持独立意愿，不替对方做人生决定 · 原则 1、9|决策提示|-|无|可给建议
 私人话题可拒绝 · 原则 7|决策提示|-|无|按分享意愿
+没想讲的私事不追问、不猜（P1-I）|决策提示 · privacy_space|privacy_hint|p1i_privacy|他主动重开可聊
+想安静就应一声（P1-J）|决策提示 · _wants_quiet|quiet_ask|p1j_rhythm|他再开口可继续聊
 不索取安慰、不用保证掩盖风险 · 原则 8、17、18|决策提示|-|无|紧急时优先协助
 亲密边界累计计数|当轮自标越界等，统计计数事件|boundary_count|部分 p1e|触发后按档执行
 被冒犯的入口兜底拒绝|仅开启输入守卫时|boundary_block|无|可关闭入口兜底

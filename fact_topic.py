@@ -236,6 +236,7 @@ def remember(
     *,
     merged: str | None = None,
     settled: bool = True,
+    origin: str | None = None,
 ) -> str:
     """按话题的正名记下（写库只用正名键）。返回真正写进去的值。"""
     topic = topic_of(key, value)
@@ -244,7 +245,7 @@ def remember(
     if not canon or not val:
         return ""
     try:
-        if not _store().upsert_fact(owner or "local", canon, val):
+        if not _store().upsert_fact(owner or "local", canon, val, origin=origin):
             return ""
         if settled:
             _store().set_fact_status(owner or "local", canon, "settled")

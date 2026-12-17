@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS facts (
     source_turn TEXT,
     status          TEXT NOT NULL DEFAULT 'open',
     mentions        INTEGER DEFAULT 0,
-    last_mentioned  TEXT
+    last_mentioned  TEXT,
+    origin          TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -171,6 +172,7 @@ CREATE TABLE IF NOT EXISTS facts (
     owner       VARCHAR(128) NOT NULL DEFAULT 'local',
     updated_at  VARCHAR(32)  NOT NULL,
     source_turn VARCHAR(64)  NULL,
+    `origin`     VARCHAR(32)  NULL,
     PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS meta (
@@ -312,6 +314,7 @@ class _SqliteBackend:
                     ("status", "TEXT NOT NULL DEFAULT 'open'"),
                     ("mentions", "INTEGER DEFAULT 0"),
                     ("last_mentioned", "TEXT"),
+                    ("origin", "TEXT"),
                 ):
                     if name not in cols:
                         self.conn.execute(f"ALTER TABLE facts ADD COLUMN {name} {ddl}")
@@ -667,7 +670,10 @@ class SessionStore:
         k = str(key or "")
         return any(w in k for w in self._DAY_SCOPED_WORDS)
 
-    def upsert_fact(self, owner: str, key: str, value: str, source_turn: str | None = None) -> bool:
+    def upsert_fact(
+        self, owner: str, key: str, value: str, source_turn: str | None = None,
+        origin: str | None = None,
+    ) -> bool:
         """记下/更新一条关于伙伴的事实。
 
         当天状态类（今日节气 / 晚饭状态 / 正在做的事…）**拒绝写入** ——
@@ -687,10 +693,13 @@ class SessionStore:
             return False
         return (
             self._write(
-                "INSERT INTO facts(key, value, owner, updated_at, source_turn) "
-                "VALUES(?, ?, ?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                (self._fact_key(owner, key), value, owner or "local", _now(), source_turn),
+                "INSERT INTO facts(key, value, owner, updated_at, source_turn, origin) "
+                "VALUES(?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+                "updated_at = excluded.updated_at, "
+                "source_turn = COALESCE(excluded.source_turn, source_turn), "
+                "origin = COALESCE(excluded.origin, origin)",
+                (self._fact_key(owner, key), value, owner or "local", _now(), source_turn, origin),
             )
             is not None
         )
@@ -716,7 +725,8 @@ class SessionStore:
         """取出这个伙伴的所有事实（按最近更新在前）。"""
         rows = self._rows(
             "SELECT key, value, updated_at, source_turn, "
-            "COALESCE(status,'open') AS status, COALESCE(mentions,0) AS mentions "
+            "COALESCE(status,'open') AS status, COALESCE(mentions,0) AS mentions, "
+            "COALESCE(origin,'') AS origin "
             "FROM facts WHERE owner = ? ORDER BY updated_at DESC LIMIT ?",
             (owner or "local", max(1, int(limit))),
         )
@@ -732,6 +742,7 @@ class SessionStore:
                     "source_turn": row.get("source_turn"),
                     "status": row.get("status") or "open",
                     "mentions": int(row.get("mentions") or 0),
+                    "origin": str(row.get("origin") or ""),
                 }
             )
         return out

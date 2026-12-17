@@ -43,7 +43,10 @@ def _existing(owner: str) -> dict[str, str]:
     return out
 
 
-def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
+def apply(
+    owner: str, facts: dict, turn_id: str | None = None, origin: str | None = None,
+    correction: bool = False,
+) -> dict:
     """返回 {"saved": {...}, "conflicts": {...}}。
 
     conflicts 不再表示"待问"，而是"同一个键出现了两种说法，已合并、等后台判"。
@@ -56,10 +59,17 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
     owner = owner or "local"
     saved: dict[str, str] = {}
     conflicts: dict[str, tuple[str, str]] = {}
+    corrected: list[str] = []
     if not isinstance(facts, dict):
-        return {"saved": saved, "conflicts": conflicts}
+        return {"saved": saved, "conflicts": conflicts, "corrected": corrected}
 
     cur = _existing(owner)
+    cur_origin: dict[str, str] = {}
+    try:
+        for _it in _store().list_facts(owner) or []:
+            cur_origin[str(_it.get("key") or "")] = str(_it.get("origin") or "")
+    except Exception:
+        cur_origin = {}
     for i, (k, v) in enumerate(list(facts.items())[:MAX_KEYS]):
         key = str(k or "").strip()[:20]
         val = str(v or "").strip()[:80]
@@ -74,7 +84,7 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
             merged = fact_topic.merge(prev[1] if prev else "", val, topic)
             canon = fact_topic.canonical_key(topic)
             if fact_topic.remember(
-                owner, canon, merged, settled=fact_topic.never_ask(topic)
+                owner, canon, merged, settled=fact_topic.never_ask(topic), origin=origin
             ):
                 saved[canon] = merged
                 cur[canon] = merged
@@ -94,6 +104,16 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
             # 他说还是原来那个 → 老的待确认可以收了
             if str(_pend.get("key") or "") == key:
                 fact_conflict.clear(owner)
+            # 同一个值，但来源变了（梦里 → 现实里确认）：只更新来源
+            if origin and cur_origin.get(key) not in (None, "", origin):
+                try:
+                    _store().upsert_fact(
+                        owner, key, val_bare, source_turn=turn_id, origin=origin
+                    )
+                    saved[key] = val_bare
+                    cur_origin[key] = origin
+                except Exception:
+                    pass
             continue
         if old_bare and val_bare and val_bare in old_bare:
             continue                      # 已经记在里面了，别当成改口
@@ -101,13 +121,25 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
             # 他明确重申了新说法 → 采纳，不再问
             fact_conflict.clear(owner)
             try:
-                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id):
+                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=origin):
                     saved[key] = val_bare
                     cur[key] = val_bare
             except Exception:
                 pass
             continue
         if old_bare and val_bare and old_bare != val_bare:
+            if correction:
+                # 他明说了"看错了/其实是…"——这是纠正，直接换成新说法，不合并、不挂待问
+                try:
+                    if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=origin):
+                        saved[key] = val_bare
+                        cur[key] = val_bare
+                        corrected.append(key)
+                except Exception:
+                    pass
+                fact_judge.clear(owner)
+                fact_conflict.clear(owner)
+                continue
             # 先合并记下（信息不丢、也不问），这对候选交给后台判官
             merged = fact_topic.merge(old_bare, val_bare)
             try:
@@ -121,11 +153,11 @@ def apply(owner: str, facts: dict, turn_id: str | None = None) -> dict:
             conflicts[key] = (old_bare, val_bare)
             continue
         try:
-            if _store().upsert_fact(owner, key, val, source_turn=turn_id):
+            if _store().upsert_fact(owner, key, val, source_turn=turn_id, origin=origin):
                 saved[key] = val
         except Exception:
             pass
-    return {"saved": saved, "conflicts": conflicts}
+    return {"saved": saved, "conflicts": conflicts, "corrected": corrected}
 
 
 def pending_hint(owner: str) -> str:
