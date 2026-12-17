@@ -11,6 +11,28 @@ from __future__ import annotations
 
 import re
 
+FALLBACK_TEXT = "（人家这一轮没说出话来……伙伴再试一次好不好？）"
+POLISH_FALLBACK = "人家在这儿呢，刚刚没说出话来。你再说一次，人家认真听。"
+APOLOGY_TEMPLATES = (
+    "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。伙伴可以再讲一次吗？人家会认真听着的♪",
+    "刚刚人家走神了一下，把话弄丢了……再说一遍给人家听好不好。",
+    "这一下人家没听清呀。你再说一次，人家这次会好好听。",
+    "诶……刚才卡了一下。伙伴，再给人家一次机会吧。",
+    "人家刚才没答好。等人家缓一下，你愿意再说一遍吗。",
+)
+
+
+def has_real_answer(answer: str, status: str) -> bool:
+    """兜底文案留在会话里，不作为真实回复写入记忆。"""
+    # 表情暗号不应让兜底话术变成可写入的回复。
+    text = re.sub(r"\[[a-z_]+\]", "", answer or "").strip()
+    return (
+        status in ("completed", "ok", "crisis")
+        and bool(text)
+        and text not in (FALLBACK_TEXT, POLISH_FALLBACK, *APOLOGY_TEMPLATES)
+    )
+
+
 # 整句就是寒暄/应答（去标点、小写后**整句**匹配，不做子串匹配）
 _GREETINGS = {
     "在", "在吗", "在不在", "在么", "在嘛", "在不在呀", "在吗呀",

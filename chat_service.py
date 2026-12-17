@@ -16,11 +16,11 @@ import config
 import media
 import trace_log
 from memory_rag import rag
+from remembering import FALLBACK_TEXT, has_real_answer
+from remembering import worth_remembering as _worth_remembering
 from session_store import store
 from simple_agent.agent import react
 from summary_manager import maybe_summarize
-
-FALLBACK_TEXT = "（人家这一轮没说出话来……伙伴再试一次好不好？）"
 
 
 def _focus_from_trace(trace: list[dict]) -> dict | None:
@@ -253,8 +253,7 @@ def stream_turn(
                 store.add_message(session_id, "assistant", text, turn_id=turn_id)
                 saved = True
 
-            _turn_failed = str(status or "") in ("parse_failed", "error")
-            if (not interrupted) and (not _turn_failed) and text and prompt.strip():
+            if not interrupted and has_real_answer(full_text, status) and prompt.strip():
                 memory_saved = bool(
                     rag.add_memory(prompt, text, session_id=session_id, owner=owner)
                 ) if _worth_remembering(prompt, text) else False
@@ -330,8 +329,3 @@ def run_turn(
         if event.get("type") in ("done", "error"):
             final = event
     return final
-
-
-from remembering import worth_remembering as _worth_remembering   # 2026-12-17 判据共用一份
-
-

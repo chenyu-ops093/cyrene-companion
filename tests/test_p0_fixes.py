@@ -41,10 +41,95 @@ class SingleGateTest(unittest.TestCase):
 
         self.assertIs(chat_service._worth_remembering, remembering.worth_remembering)
 
-    def test_chat_service_skips_failed_turn_memory(self):
-        root = Path(__file__).resolve().parents[1]
-        src = (root / "chat_service.py").read_text(encoding="utf-8")
-        self.assertIn('_turn_failed = str(status or "") in ("parse_failed", "error")', src)
+
+class MemoryWriteTest(unittest.TestCase):
+    def setUp(self):
+        import chat_service as c
+
+        self.c = c
+        for name in ("store", "rag", "_record", "react", "maybe_summarize", "ensure_session"):
+            patch = mock.patch.object(c, name)
+            patch.start()
+            self.addCleanup(patch.stop)
+        usage = mock.patch("usage.note")
+        usage.start()
+        self.addCleanup(usage.stop)
+        c.ensure_session.return_value = "sid"
+        c.store.get_messages.return_value = []
+        c.maybe_summarize.return_value = None
+
+    def stream(self, status, chunks):
+        self.c.react.return_value = {"status": status, "answer_stream": iter(chunks)}
+        return self.c.stream_turn("我失恋了", owner="probe", turn_id="t")
+
+    def test_failed_or_placeholder_replies_never_reach_rag(self):
+        for status in ("parse_failed", "error", "unknown_decision", "tool_failed"):
+            with self.subTest(status=status):
+                list(self.stream(status, ["生成失败"]))
+                self.c.rag.add_memory.assert_not_called()
+        for text in (
+            "", "  ", remembering.FALLBACK_TEXT, remembering.POLISH_FALLBACK,
+            remembering.POLISH_FALLBACK + "[sad]", *remembering.APOLOGY_TEMPLATES,
+        ):
+            with self.subTest(text=text):
+                list(self.stream("completed", [text]))
+                self.c.rag.add_memory.assert_not_called()
+                self.c.store.add_message.assert_called_with(
+                    "sid", "assistant", text.strip() or remembering.FALLBACK_TEXT, turn_id="t"
+                )
+
+    def test_short_reply_is_saved_once(self):
+        list(self.stream("completed", ["我", "在。"]))
+        self.c.rag.add_memory.assert_called_once_with(
+            "我失恋了", "我在。", session_id="sid", owner="probe"
+        )
+
+    def test_interrupted_reply_only_keeps_session_fragment(self):
+        stream = self.stream("completed", ["第一句", "未读"])
+        self.assertEqual(next(stream)["type"], "start")
+        self.assertEqual(next(stream)["text"], "第一句")
+        stream.close()
+        self.c.rag.add_memory.assert_not_called()
+        self.c.store.add_message.assert_called_with("sid", "assistant", "第一句", turn_id="t")
+
+
+class FinalStreamTest(unittest.TestCase):
+    def setUp(self):
+        import simple_agent.agent as agent
+
+        self.agent = agent
+        patch = mock.patch.object(agent, "_book_after_exit")
+        self.book = patch.start()
+        self.addCleanup(patch.stop)
+
+    def wrap(self, chunks, status="completed"):
+        return self.agent._book_on_finish(chunks, "probe", "task", "t", "sid", status)
+
+    def test_only_final_cleaned_stream_is_booked(self):
+        with mock.patch.object(self.agent, "_scrub_versions", side_effect=lambda s: s.replace("草稿", "终稿")):
+            stream = self.wrap(self.agent._scrub_stream(iter(["草稿", "。"])))
+            self.assertEqual(next(stream), "终稿")
+            self.book.assert_not_called()
+            self.assertEqual(list(stream), ["。"])
+            self.assertEqual(list(stream), [])
+            self.book.assert_called_once_with("probe", "终稿。", "task", "t", session_id="sid")
+
+    def test_unread_closed_and_failed_streams_do_not_book(self):
+        self.wrap(["未读"]).close()
+        stream = self.wrap(["一", "二"])
+        next(stream)
+        stream.close()
+        list(self.wrap([]))
+        list(self.wrap(["失败"], "error"))
+        list(self.wrap([remembering.POLISH_FALLBACK]))
+
+        def broken():
+            yield "半句"
+            raise ValueError("broken")
+
+        with self.assertRaises(ValueError):
+            list(self.wrap(broken()))
+        self.book.assert_not_called()
 
 
 class MarksAfterFinalTextTest(unittest.TestCase):
@@ -61,13 +146,30 @@ class MarksAfterFinalTextTest(unittest.TestCase):
         import simple_agent.agent as A
         import her_ontology
 
-        with mock.patch.object(her_ontology, "mark_story") as ms, \
-             mock.patch.object(her_ontology, "mark_reveal") as mr:
-            A._book_after_exit(
-                "marks-unittest", "嗯……不必背三千万世，人家背的是今天。",
-                session_id="marks-unittest",
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            for target in (
+                "promise_ledger.post_turn", "promise_settle2.settle_if_told",
+                "promise_settle2.settle_by_user", "weather_mute.note", "story_log.note",
+            ):
+                stack.enter_context(mock.patch(target))
+            stack.enter_context(mock.patch("lyrics.find_by_line", return_value=None))
+            story = stack.enter_context(mock.patch.object(her_ontology, "mark_story"))
+            gift = stack.enter_context(mock.patch("her_gift_line.mark_used"))
+            # 模拟出口删掉彩蛋，留下故事。读取流之前不能提交。
+            import her_gift_line
+
+            draft = "不必背三千万世。" + her_gift_line.LINE
+            stream = A._book_on_finish(
+                [draft.replace(her_gift_line.LINE, "")], "marks-unittest", "", "t", "sid"
             )
-        self.assertTrue(ms.called or mr.called)
+            story.assert_not_called()
+            list(stream)
+            story.assert_called_once_with("sid")
+            gift.assert_not_called()
+            list(A._book_on_finish([her_gift_line.LINE], "marks-unittest", "", "t", "sid"))
+            gift.assert_called_once_with(her_gift_line.LINE)
 
 
 if __name__ == "__main__":

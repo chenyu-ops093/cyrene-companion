@@ -1786,6 +1786,7 @@ if prompt:
 
 # 2026-12-17：句寒暄的判据挪到 remembering.py（整句匹配，不做子串；
 # 也不再按"prompt > 5 字"截短句——"我失恋了/我想你了"这种才最该记）
+from remembering import FALLBACK_TEXT, has_real_answer
 from remembering import worth_remembering as _worth_remembering
 
 
@@ -1832,6 +1833,7 @@ if prompt:
         st.markdown(replace_stickers(display_text), unsafe_allow_html=True)
 
     full_text = ""
+    result = {"status": "error"}
     display_trace: list[dict] = []
 
     with st.chat_message("assistant", avatar=avatar_for("ai")):
@@ -1882,12 +1884,14 @@ if prompt:
                     turn_id=turn_id,
                 )
             )
+            result = {"status": "error", "error": str(exc)}
             st.error(f"这一轮出了点小意外：{exc}")
 
         # 1. 渲染回复（表情暗号 -> 图片）；顺手去掉头尾空白
         full_text = full_text.strip()
+        _real_answer = has_real_answer(full_text, result.get("status", "completed"))
         if not full_text:
-            full_text = "（人家这一轮没说出话来……伙伴再试一次好不好？）"
+            full_text = FALLBACK_TEXT
         if not locals().get("_ph_rendered"):
             try:
                 st.markdown(replace_stickers(full_text), unsafe_allow_html=True)
@@ -1977,7 +1981,8 @@ if prompt:
                     except Exception:
                         pass
 
-                _th.Thread(target=_bg_extract, daemon=True).start()
+                if _real_answer:
+                    _th.Thread(target=_bg_extract, daemon=True).start()
             except Exception:
                 pass
             if _card:
@@ -1992,19 +1997,13 @@ if prompt:
         # 3. 落长期记忆（RAG）；会话范围记忆带 session_id
         #    注意：用 display_text 而不是 prompt —— 读文件那一轮的 prompt 里带着整份文件正文，
         #    把它塞进长期记忆会污染检索（每次都被翻出来一大段）。
-        _turn_failed = str(result.get("status") or "") in ("parse_failed", "error")
-        if _turn_failed:
-            # 那句"没接住"是兜底话术，不是她真的想说的话 —— 别让它进长期记忆，
-            # 否则以后她会以为自己失手过，还会拿它当回忆讲。
+        if not _real_answer:
             saved = False
         elif display_text.strip() and full_text.strip():
             saved = False
             try:
-                saved = (
-            rag.add_memory(display_text, full_text, session_id=session_id)
-            if _worth_remembering(display_text, full_text)
-            else False
-        )
+                if _worth_remembering(display_text, full_text):
+                    saved = rag.add_memory(display_text, full_text, session_id=session_id)
             except Exception as exc:
                 config.get_logger().warning("写入长期记忆失败：%s", exc)
             display_trace.append(

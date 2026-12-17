@@ -99,6 +99,7 @@ if _BASE not in sys.path:
     sys.path.insert(0, _BASE)
 
 import requests
+from remembering import APOLOGY_TEMPLATES, POLISH_FALLBACK, has_real_answer
 from openai import OpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -784,13 +785,6 @@ def _single_stream(text: str):
     return gen()
 
 
-APOLOGY_TEMPLATES = (
-    "呜……人家这边刚刚打了个小磕绊，没能好好回答伙伴。伙伴可以再讲一次吗？人家会认真听着的♪",
-    "刚刚人家走神了一下，把话弄丢了……再说一遍给人家听好不好。",
-    "这一下人家没听清呀。你再说一次，人家这次会好好听。",
-    "诶……刚才卡了一下。伙伴，再给人家一次机会吧。",
-    "人家刚才没答好。等人家缓一下，你愿意再说一遍吗。",
-)
 APOLOGY_TEMPLATE = APOLOGY_TEMPLATES[0]
 _APOLOGY_I = 0
 
@@ -1174,7 +1168,7 @@ def generate_xilian_reply(task, observations, history, draft_answer=None, turn_i
         _empty = not emitted.strip()
         if _empty:
             emit({"event": "polish_empty"})
-            emitted = str(draft_answer or "").strip() or "人家在这儿呢，刚刚没说出话来。你再说一次，人家认真听。"
+            emitted = str(draft_answer or "").strip() or POLISH_FALLBACK
 
         # 6.4 内容保留兜底：润色把草稿里的具体物删空了 → 重润一次；还不行用草稿
         if _hold and not _empty and draft_answer:
@@ -1657,25 +1651,19 @@ def _book_after_exit(owner, text, task="", turn_id=None, session_id=None) -> Non
         pass
 
 
-def _book_once(owner, text, task, turn_id, booked, session_id=None) -> None:
-    if booked.get("done"):
-        return
-    booked["done"] = True
-    _book_after_exit(owner, text, task, turn_id, session_id=session_id)
-
-
-def _book_on_finish(gen, owner, task, turn_id, booked, session_id=None):
-    """流式路径：边吐边攒，结束（或中途关闭）时记一次账。"""
-    buf: list[str] = []
-    try:
-        for chunk in gen:
+def _book_on_finish(gen, owner, task, turn_id, session_id=None, status="completed"):
+    """仅最外层流正常结束才记账，断流或异常不消耗一次性状态。"""
+    buf = []
+    for chunk in gen:
+        if chunk:
             buf.append(str(chunk))
-            yield chunk
-    finally:
+        yield chunk
+    text = "".join(buf).strip()
+    if has_real_answer(text, status):
         try:
-            _book_once(owner, "".join(buf), task, turn_id, booked, session_id=session_id)
+            _book_after_exit(owner, text, task, turn_id, session_id=session_id)
         except Exception:
-            pass
+            get_logger().warning("最终回复记账失败", exc_info=True)
 
 
 def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session_id=None, memory_scope=None, owner=None, image=None):
@@ -1710,7 +1698,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     except Exception:
         pass
     _dump_ctx: dict = {}
-    _booked: dict = {"done": False}   # 记账一轮只做一次（2026-12-14）
     _beh = "answer"   # 这一轮的交流方式（默认 answer）；快速路径会先用到它
 
     # 群里会把上下文拼在同一段文字里；上传文件会把正文拼在后面。
@@ -3478,9 +3465,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             answer_stream = _single_stream(_emo_out)
         elif _fast_stream is not None:
             record({"event": "output_mode", "mode": "fast_stream"})
-            answer_stream = _scrub_stream(
-                _book_on_finish(_fast_stream, owner, str(task or ""), turn_id, _booked, session_id=session_id)
-            )
+            answer_stream = _scrub_stream(_fast_stream)
         elif final_answer:
             if len(final_answer) <= FACT_ANSWER_MAX_CHARS:
                 record(
@@ -3714,17 +3699,10 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     answer_stream = _sg4.on_finish(answer_stream, _cf_fast)
             except Exception:
                 pass
-            # 记账：流式直出这条路没有走出口缓冲，也要记（一轮只记一次）
-            if final_answer:
-                _book_once(owner, final_answer, str(task or ""), turn_id, _booked, session_id=session_id)
-            else:
-                answer_stream = _book_on_finish(
-                    answer_stream, owner, str(task or ""), turn_id, _booked,
-                    session_id=session_id,
-                )
-
             return {
-                "answer_stream": answer_stream,
+                "answer_stream": _book_on_finish(
+                    answer_stream, owner, str(task or ""), turn_id, session_id, state["status"]
+                ),
                 "trace": trace,
                 "status": state["status"],
                 "turn_id": turn_id,
@@ -4026,13 +4004,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-            # 记账：用出口流水线之后的最终文本（用户真的看到的那句）
-            _book_once(owner, _out, str(task or ""), turn_id, _booked, session_id=session_id)
-
             answer_stream = _single_stream(_out)
-        else:
-            # 没走缓冲：流式直出，按原文本记账
-            _book_once(owner, final_answer, str(task or ""), turn_id, _booked, session_id=session_id)
 
         # 读完提问：她真的问了（有问号且提到书）才算问过；不阻塞流式
         try:
@@ -4062,7 +4034,9 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             pass
 
         return {
-            "answer_stream": answer_stream,
+            "answer_stream": _book_on_finish(
+                answer_stream, owner, str(task or ""), turn_id, session_id, state["status"]
+            ),
             "trace": trace,
             "status": state["status"],
             "turn_id": turn_id,
