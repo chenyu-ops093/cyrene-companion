@@ -253,7 +253,8 @@ def stream_turn(
                 store.add_message(session_id, "assistant", text, turn_id=turn_id)
                 saved = True
 
-            if (not interrupted) and text and len(prompt.strip()) > 5 and len(text) > 10:
+            _turn_failed = str(status or "") in ("parse_failed", "error")
+            if (not interrupted) and (not _turn_failed) and text and prompt.strip():
                 memory_saved = bool(
                     rag.add_memory(prompt, text, session_id=session_id, owner=owner)
                 ) if _worth_remembering(prompt, text) else False
@@ -331,22 +332,6 @@ def run_turn(
     return final
 
 
-_TRIVIAL_PROMPTS = (
-    "在吗", "在不在", "在么", "晚安", "早安", "早上好", "晚上好", "午安", "睡了",
-    "你好", "hi", "hello", "嗯", "嗯嗯", "哦", "好", "好吧", "好的", "哈哈哈", "在",
-)
-
-
-def _worth_remembering(prompt: str, answer: str) -> bool:
-    """这句话值不值得进长期记忆（废话不写，越用越吵）。"""
-    p = (prompt or "").strip()
-    a = (answer or "").strip()
-    if not p or not a:
-        return False
-    if len(p) <= 6 and any(w in p.lower() for w in _TRIVIAL_PROMPTS):
-        return False
-    if len(p) < 5 and len(a) < 12:
-        return False
-    return True
+from remembering import worth_remembering as _worth_remembering   # 2026-12-17 判据共用一份
 
 

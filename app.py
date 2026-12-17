@@ -1784,21 +1784,9 @@ if prompt:
         prompt = prompt + f"\n\n（伙伴还发了一个表情：[{_queued_pick}]）"
         display_text = (display_text or "") + f"[{_queued_pick}]"
 
-_TRIVIAL_PROMPTS = (
-    "在吗", "在不在", "在么", "晚安", "早安", "早上好", "晚上好", "午安", "睡了",
-    "你好", "hi", "hello", "嗯", "嗯嗯", "哦", "好", "好吧", "好的", "哈哈哈", "在",
-)
-def _worth_remembering(prompt: str, answer: str) -> bool:
-    """这句话值不值得进长期记忆（废话不写，越用越吵）。"""
-    p = (prompt or "").strip()
-    a = (answer or "").strip()
-    if not p or not a:
-        return False
-    if len(p) <= 6 and any(w in p.lower() for w in _TRIVIAL_PROMPTS):
-        return False
-    if len(p) < 5 and len(a) < 12:
-        return False
-    return True
+# 2026-12-17：句寒暄的判据挪到 remembering.py（整句匹配，不做子串；
+# 也不再按"prompt > 5 字"截短句——"我失恋了/我想你了"这种才最该记）
+from remembering import worth_remembering as _worth_remembering
 
 
 def _error_hint(err: str) -> str:
@@ -2009,7 +1997,7 @@ if prompt:
             # 那句"没接住"是兜底话术，不是她真的想说的话 —— 别让它进长期记忆，
             # 否则以后她会以为自己失手过，还会拿它当回忆讲。
             saved = False
-        elif len(display_text.strip()) > 5 and len(full_text.strip()) > 10:
+        elif display_text.strip() and full_text.strip():
             saved = False
             try:
                 saved = (

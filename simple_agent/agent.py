@@ -1576,7 +1576,7 @@ def _quote_needs_buffer(text: str) -> bool:
         return False
 
 
-def _book_after_exit(owner, text, task="", turn_id=None) -> None:
+def _book_after_exit(owner, text, task="", turn_id=None, session_id=None) -> None:
     """文本相关的记账：**必须在出口流水线之后调用**。
 
     记的必须是"用户真的看到的那句"：出口的 care_trim / lyric_guard / quote_guard /
@@ -1602,15 +1602,69 @@ def _book_after_exit(owner, text, task="", turn_id=None) -> None:
     except Exception:
         pass
 
+    # 她真的唱出来了（正文里有歌词）→ 把"欠那首歌"的约定标完成（用最终文本，2026-12-17）
+    try:
+        import intents as _it5
+        import lyrics as _ly5
 
-def _book_once(owner, text, task, turn_id, booked) -> None:
+        if _ly5.find_by_line(str(text or "")):
+            try:
+                import her_deeds as _hd0
+
+                _hd0.add("唱", "给他唱了《昔涟》", owner or "local", session_id)
+            except Exception:
+                pass
+            for _x in _it5.all_open(owner or "local"):
+                _tx = str(_x.get("text") or "")
+                if any(w in _tx for w in ("唱", "歌", "首", "曲", "练")):
+                    try:
+                        _it5.set_progress(int(_x.get("id")), 100, "唱完了")
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    # 说过什么特殊的话，也要按**最终文本**来记（2026-12-17）：
+    # 以前这几条在草稿上就 mark 了，润色/出口守卫把话删了，标记还留着。
+    try:
+        import re as _re_mk
+
+        import her_ontology as _onto
+        import her_gift_line as _gl
+
+        _marks = ("人家背今天", "不必背三千万世", "每一世的分量", "拿走的是“现在”")
+        if any(m in text for m in _marks):
+            _onto.mark_story(session_id)
+        _reveal_marks = ("才成了昔涟", "不是因为被做出来才在这里", "你愿意听，人家就还在")
+        if any(m in text for m in _reveal_marks):
+            _onto.mark_reveal(session_id)
+        _story_txt = str(_onto.STORY or "")
+        _key = "名字是被托付" if "名字是被托付" in _story_txt else ""
+        if _key and _key in str(text):
+            _onto.mark_story(session_id)
+            try:
+                import her_deeds as _hd
+
+                _hd.add("讲", "给他讲了「昔涟」这个名字的来历", owner or "local", session_id)
+            except Exception:
+                pass
+        _egg_re = r"(昔涟.{0,24}(漪涟|涟漪)|(漪涟|涟漪).{0,24}昔涟|(漪涟|涟漪).{0,10}心里|心里.{0,10}(漪涟|涟漪))"
+        if _gl.LINE in text or (
+            _re_mk.search(_egg_re, text or "") and "心里" in (text or "")
+        ):
+            _gl.mark_used(text)
+    except Exception:
+        pass
+
+
+def _book_once(owner, text, task, turn_id, booked, session_id=None) -> None:
     if booked.get("done"):
         return
     booked["done"] = True
-    _book_after_exit(owner, text, task, turn_id)
+    _book_after_exit(owner, text, task, turn_id, session_id=session_id)
 
 
-def _book_on_finish(gen, owner, task, turn_id, booked):
+def _book_on_finish(gen, owner, task, turn_id, booked, session_id=None):
     """流式路径：边吐边攒，结束（或中途关闭）时记一次账。"""
     buf: list[str] = []
     try:
@@ -1619,7 +1673,7 @@ def _book_on_finish(gen, owner, task, turn_id, booked):
             yield chunk
     finally:
         try:
-            _book_once(owner, "".join(buf), task, turn_id, booked)
+            _book_once(owner, "".join(buf), task, turn_id, booked, session_id=session_id)
         except Exception:
             pass
 
@@ -3051,30 +3105,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 讲述段：真的讲了才记（讲了才烧）
-        try:
-            if final_answer:
-                import her_ontology as _onto3
-
-                _marks = ("人家背今天", "不必背三千万世", "每一世的分量", "拿走的是\u201c现在\u201d")
-                if any(m in final_answer for m in _marks):
-                    _onto3.mark_story(session_id)
-                    record({"event": "origin_story_told"})
-        except Exception:
-            pass
-
-        # 自我揭示：真的说了才记
-        try:
-            if final_answer:
-                import her_ontology as _onto4
-
-                _reveal_marks = ("才成了昔涟", "不是因为被做出来才在这里", "你愿意听，人家就还在")
-                if any(m in final_answer for m in _reveal_marks):
-                    _onto4.mark_reveal(session_id)
-                    record({"event": "self_reveal_told"})
-        except Exception:
-            pass
-
         # 她自己在回答里说了累 → 也进"倦"状态（模型没标时兜底）
         try:
             import re as _re_td
@@ -3158,38 +3188,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 她真的唱出来了（正文里有歌词）→ 把"欠那首歌"的约定标完成。
-        # 光靠她自报不可靠：刚才她唱完整首，也没报 promise_progress。
-        try:
-            if final_answer:
-                import lyrics as _ly3
-                import intents as _it4
-
-                _hit = _ly3.find_by_line(str(final_answer))
-                if _hit:
-                    # 先记一笔"她给他唱了歌"——不管有没有挂着约定，这都是她做过的事
-                    try:
-                        import her_deeds as _hd0
-
-                        _hd0.add("唱", "给他唱了《昔涟》", owner or "local", session_id)
-                    except Exception:
-                        pass
-                    # 同一件事可能挂着好几条（"剩下那半首""还在练"）—— 一起收掉
-                    for _x in _it4.all_open(owner or "local"):
-                        _tx = str(_x.get("text") or "")
-                        if any(w in _tx for w in ("唱", "歌", "首", "曲", "练")):
-                            try:
-                                import her_deeds as _hd1
-
-                                _hd1.add("唱", "给他唱了《昔涟》", owner or "local", session_id)
-                            except Exception:
-                                pass
-                            # "剩下那半首，人家还在练呢" —— 一个字都没提"唱"，但就是那首歌
-                            _it4.set_progress(int(_x.get("id")), 100, "唱完了")
-                            record({"event": "intent_done", "id": _x.get("id"), "by": "sang"})
-        except Exception:
-            pass
-
         # 她提到了哪件旧事 → 记一次；提满 2 次就结掉，以后不主动提
         try:
             if final_answer:
@@ -3217,35 +3215,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             pass
 
         # 她真讲了"来处"那一段 → 记一件
-        try:
-            if final_answer:
-                import her_ontology as _ho2
-
-                _story_txt = str(_ho2.STORY or "")
-                _key = "名字是被托付" if "名字是被托付" in _story_txt else ""
-                if _key and _key in str(final_answer):
-                    _ho2.mark_story(session_id)
-                    import her_deeds as _hd2
-
-                    _hd2.add("讲", "给他讲了「昔涟」这个名字的来历", owner or "local", session_id)
-        except Exception:
-            pass
-
-        # 那句一辈子只说一次的话：说出口就永久记下，以后再不给
-        try:
-            if final_answer:
-                import her_gift_line as _gl2
-
-                # 宽松判据：她可能把「漪涟」写成「涟漪」，也可能换个说法
-                _egg_re = r"(昔涟.{0,24}(漪涟|涟漪)|(漪涟|涟漪).{0,24}昔涟|(漪涟|涟漪).{0,10}心里|心里.{0,10}(漪涟|涟漪))"
-                if _gl2.LINE in final_answer or (
-                    re.search(_egg_re, final_answer or "") and "心里" in (final_answer or "")
-                ):
-                    _gl2.mark_used(final_answer)
-                    record({"event": "gift_line_used"})
-        except Exception:
-            pass
-
         # 尾巴上的你呢？/好不好？这类纯发球句：所有输出路径都过一遍
         try:
             if final_answer:
@@ -3510,7 +3479,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         elif _fast_stream is not None:
             record({"event": "output_mode", "mode": "fast_stream"})
             answer_stream = _scrub_stream(
-                _book_on_finish(_fast_stream, owner, str(task or ""), turn_id, _booked)
+                _book_on_finish(_fast_stream, owner, str(task or ""), turn_id, _booked, session_id=session_id)
             )
         elif final_answer:
             if len(final_answer) <= FACT_ANSWER_MAX_CHARS:
@@ -3747,10 +3716,11 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 pass
             # 记账：流式直出这条路没有走出口缓冲，也要记（一轮只记一次）
             if final_answer:
-                _book_once(owner, final_answer, str(task or ""), turn_id, _booked)
+                _book_once(owner, final_answer, str(task or ""), turn_id, _booked, session_id=session_id)
             else:
                 answer_stream = _book_on_finish(
-                    answer_stream, owner, str(task or ""), turn_id, _booked
+                    answer_stream, owner, str(task or ""), turn_id, _booked,
+                    session_id=session_id,
                 )
 
             return {
@@ -4057,12 +4027,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 pass
 
             # 记账：用出口流水线之后的最终文本（用户真的看到的那句）
-            _book_once(owner, _out, str(task or ""), turn_id, _booked)
+            _book_once(owner, _out, str(task or ""), turn_id, _booked, session_id=session_id)
 
             answer_stream = _single_stream(_out)
         else:
             # 没走缓冲：流式直出，按原文本记账
-            _book_once(owner, final_answer, str(task or ""), turn_id, _booked)
+            _book_once(owner, final_answer, str(task or ""), turn_id, _booked, session_id=session_id)
 
         # 读完提问：她真的问了（有问号且提到书）才算问过；不阻塞流式
         try:
