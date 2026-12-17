@@ -48,7 +48,18 @@ def phrase(seconds: float) -> str:
     return f"{int(days)} 天"
 
 
-def since_last(session_id: str | None, current_text: str = "") -> dict | None:
+def previous_rows(rows: list[dict], current_text: str, current_turn_id: str | None) -> list[dict]:
+    """决策提示有附加说明，按轮次排除本轮；无 ID 的旧调用仅匹配末条用户原话。"""
+    if current_turn_id and any(r.get("turn_id") == current_turn_id for r in rows):
+        return [r for r in rows if r.get("turn_id") != current_turn_id]
+    if rows and rows[-1].get("role") == "user" and not (current_turn_id and rows[-1].get("turn_id")):
+        cur = "".join(str(current_text or "").split())
+        if cur and "".join(str(rows[-1].get("content") or "").split()) == cur:
+            return rows[:-1]
+    return rows
+
+
+def since_last(session_id: str | None, current_text: str = "", current_turn_id: str | None = None) -> dict | None:
     """上一句离现在多久。返回 {seconds, phrase, who}；没有上一句就 None。"""
     if not session_id:
         return None
@@ -58,12 +69,9 @@ def since_last(session_id: str | None, current_text: str = "") -> dict | None:
         rows = store.get_messages(session_id, limit=4) or []
     except Exception:
         return None
-    cur = "".join(str(current_text or "").split())
-    for row in reversed(rows):
+    for row in reversed(previous_rows(rows, current_text, current_turn_id)):
         text = "".join(str((row or {}).get("content") or "").split())
         if not text:
-            continue
-        if cur and text == cur:      # 这一轮他自己那句已经落库了，跳过
             continue
         ts = str((row or {}).get("created_at") or "")
         try:
@@ -76,8 +84,8 @@ def since_last(session_id: str | None, current_text: str = "") -> dict | None:
     return None
 
 
-def hint(session_id: str | None, current_text: str = "") -> str:
-    info = since_last(session_id, current_text)
+def hint(session_id: str | None, current_text: str = "", current_turn_id: str | None = None) -> str:
+    info = since_last(session_id, current_text, current_turn_id)
     if not info:
         return ""
     gap = info["seconds"]

@@ -56,7 +56,7 @@ def _cut(text: str, n: int = 42) -> str:
     return t if len(t) <= n else t[:n] + "…"
 
 
-def info(session_id: str | None, current_text: str = "") -> dict | None:
+def info(session_id: str | None, current_text: str = "", current_turn_id: str | None = None) -> dict | None:
     """上一次说话（不含这一轮）：{at, at_text, rel, who, his, his_at, her, her_at}。"""
     if not session_id:
         return None
@@ -67,13 +67,12 @@ def info(session_id: str | None, current_text: str = "") -> dict | None:
     except Exception:
         return None
 
-    cur = "".join(str(current_text or "").split())
+    from timegap import previous_rows
+
     kept: list[dict] = [
         row for row in rows if str((row or {}).get("content") or "").strip()
     ]
-    # 这一轮他那句已经落库了：只跳过最末一条（不能跳过更早的同文消息）
-    if kept and cur and "".join(str(kept[-1].get("content") or "").split()) == cur:
-        kept = kept[:-1]
+    kept = previous_rows(kept, current_text, current_turn_id)
     if not kept:
         return None
 
@@ -102,9 +101,9 @@ def info(session_id: str | None, current_text: str = "") -> dict | None:
     }
 
 
-def hint(session_id: str | None, current_text: str = "") -> str:
+def hint(session_id: str | None, current_text: str = "", current_turn_id: str | None = None) -> str:
     """给提示词的一段：上一次的真实时间与内容 + 使用规则。"""
-    d = info(session_id, current_text)
+    d = info(session_id, current_text, current_turn_id)
     if not d:
         return ""
     _rel = ("，距现在" + d["rel"]) if d["rel"] else ""

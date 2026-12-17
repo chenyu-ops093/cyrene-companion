@@ -51,5 +51,26 @@ class LastTalkTest(unittest.TestCase):
         self.assertNotIn("[bashful]", out)
 
 
+    def test_current_id_wins_over_augmented_prompt(self):
+        import timegap
+
+        rows = ROWS + [{"role": "user", "content": "我回来了", "turn_id": "now",
+                        "created_at": "2026-12-15 19:30:00"}]
+        with mock.patch.object(session_store.store, "get_messages", return_value=rows):
+            text = "我回来了\\n【提示】附加内容"
+            self.assertEqual(last_talk.info("s", text, "now")["his"], "抱抱昔涟")
+            self.assertEqual(timegap.since_last("s", text, "now")["who"], "人家主动说的")
+
+    def test_repeated_text_from_other_turn_is_preserved(self):
+        from timegap import previous_rows
+
+        old = {"role": "user", "content": "我回来了", "turn_id": "old"}
+        new = dict(old, turn_id="new")
+        self.assertEqual(previous_rows([old, new], "我回来了", "new"), [old])
+        self.assertEqual(previous_rows([old], "我回来了", "new"), [old])
+        self.assertEqual(previous_rows([old, new], "我回来了", None), [old])
+        reply = dict(old, role="assistant")
+        self.assertEqual(previous_rows([reply], "我回来了", None), [reply])
+
 if __name__ == "__main__":
     unittest.main()

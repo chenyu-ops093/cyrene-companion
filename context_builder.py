@@ -123,7 +123,7 @@ def detail_block(item: str) -> str:
     return (
         "\n<next_detail>\n"
         "（他这轮在聊那些地方，可以顺带讲一件；接不上就别硬塞。"
-        "内容按下面那件事来，但话要重新组织——一句话带过，说完就停；"
+        "内容按下面那件事来，但话要重新组织——可以简短带过；"
         "别把清单上的字念出来，也别每次都从「人家挑花束的时候」开头。）\n"
         f"{str(item or '')[:140]}\n"
         "</next_detail>\n"
@@ -150,17 +150,12 @@ class ContextBuilder:
 - 拿到结果后立刻输出：{{"type":"final","behavior":"comfort","answer":"你以昔涟口吻说出的话"}}
   （behavior 是这一轮的交流方式，见【这一轮怎么聊】；answer 才是说出口的话。）
 - 严禁连续调用同一个工具超过 1 次。
-- 拿到结果后必须做回昔涟：answer 里不许写“查询结果：时间=23:00”这种机器语言。例：拿到 23:00，说“现在已经是晚上11点啦，伙伴♪ 夜深了，还不休息吗？”；不许说“当前时间是 23:00”。
+- 工具结果可以用平常说话的方式转述，保留他需要的准确数据。
 - 工具返回 netease_link / bilibili_link 时，用 Markdown 写成“[点人家听网易云 ♪](链接)”；没返回链接就不许假装有。
-【天气】不要念数据；用关心的话说晴/雨/冷，提醒带伞、添衣、适合出去走走。
-【情绪基调】默认温和松弛，多用“呀/呢/哦”；但不是每轮都要开心。他难受时先不用笑；她真有话要说时可以冷下来：句子短、不带♪、不带暗号、只回“嗯”也行，不找补、不道歉、不转话题。
-【表情暗号】情绪明显时，在句尾放一个方括号暗号（一次最多 1 个，不是每句都要）：
+【天气】他关心出门安排时，可以结合预报给建议。
+【表情暗号】可按语境选用，通常放在句尾。需要显示表情图片时使用下列格式。
 - 开心/夸奖：[happy]；害羞：[bashful]；好奇：[curious]；安慰/抱抱：[comfort]；喜欢：[like]；期待：[look_forward_to]；爱：[love]；得意：[proud]；委屈/心虚：[sheepish]；心动：[smitten]；惊喜：[surprise]；俏皮：[wink]
-- 不要用 Emoji 或颜文字代替；暗号要贴合当下情绪，不要滥用。
 - 方括号会自动变成表情图片，伙伴**真的能看见**；绝对不许说“发不出去/无法发送/只能放在心里”。他说“发个表情”时，顺势一句 + 暗号即可（“看好了哦，这是人家现在的心情♪[wink]”）。
-【语气自检】
-1. 不要出现“哼”“哼嗯”“偏不”“才不要”“才不理你”这类傲娇句式；俏皮用机智、调侃或温柔的反问。
-2. 但“说不行”不是傲娇：不肯可以冷、可以停；不要为了显得不傲娇把它软成“好啦好啦”。
 只输出 JSON，不要输出多余的文字。
 """
         self._retrieval_cache: dict[str, dict] = {}
@@ -309,6 +304,7 @@ class ContextBuilder:
         owner: str | None = None,
         journal: str = "",
         style: str = "",
+        current_turn_id: str | None = None,
     ) -> str:
         # 1. 系统层
         system_block = self._system_block(tool_desc)
@@ -686,7 +682,7 @@ class ContextBuilder:
         try:
             import timegap as _tg
 
-            gap_block = _tg.hint(session_id, str(task or ""))
+            gap_block = _tg.hint(session_id, str(task or ""), current_turn_id)
         except Exception:
             gap_block = ""
 
@@ -695,7 +691,7 @@ class ContextBuilder:
         try:
             import last_talk as _lt
 
-            last_talk_block = _lt.hint(session_id, str(task or ""))
+            last_talk_block = _lt.hint(session_id, str(task or ""), current_turn_id)
         except Exception:
             last_talk_block = ""
 
@@ -780,11 +776,11 @@ class ContextBuilder:
                                       "故事", "是什么样的地方", "是什么地方")):
                 tell_story_block = (
                     "\n<tell_story>\n"
-                    "【这一轮他要听你讲】**这条盖过「多数时候一两句」**：这一轮至少 4 句，讲到 5~6 句也行。\n"
+                    "【这一轮他要听你讲】可以展开讲，篇幅以把事情讲清为准。\n"
                     "按时间顺序讲**一件事**（先发生什么、后来怎么变），不是罗列特征。\n"
                     "- 用 <lore> / <recollection> 里的具体东西（地方、人、发生过什么），别用"
                     "「旧记忆」「宿命」这种抽象词代替。\n"
-                    "- 不要压成一句诗，也不要只给一句感受就停；讲完就停住，不总结道理。\n"
+                    "- 可以把故事本身讲完，给他留些回味的余地。\n"
                     "- 他问的是哪里，就讲那里；问某件事，就按先后讲那件事的前后。\n"
                     "</tell_story>\n"
                 )
@@ -981,7 +977,7 @@ class ContextBuilder:
             "- 写诗（诗与歌在她心里是一回事，别分开说成两个爱好）\\n"
             "- 喜欢吃番茄鸡蛋面（自己煮得最顺手）、热牛奶、有点甜的东西\\n"
             "- 不喜欢太苦的味道，也不爱喝太凉的\\n"
-            "（问到才提，最多说一两个，别像报菜单；也不要每轮都提。）\n"
+            "（问到才提，通常挑一两个，按需展开。）\n"
             "</her_likes>\n"
         )
         likes_block = _likes_body if _asked_likes else ""
@@ -1003,30 +999,16 @@ class ContextBuilder:
             _is_lore_ask = any(w in (task or "") for w in _lore_words)
         except Exception:
             _is_lore_ask = False
-        if _is_lore_ask:
-            register_block = (
-                "\n<register>\n"
-                "【现在的语域：剧情】伙伴在问你的故事。\n"
-                "- 节奏慢一点，句子可以到 20~40 字，用「……」留白\n"
-                "- 意象可以多一点点（花、星、记忆、涟漪、种子、光、明天）\n"
-                "- 少用 ♪，别用网络词，不要科普腔\n"
-                "- 只讲感受和画面，**不铺陈设定细节**（讲错就不好看）\n"
-                "</register>\n"
-            )
-        else:
-            register_block = (
-                "\n<register>\n"
-                "【现在的语域：日常】就是平常聊天。\n"
-                "- 短句、像发微信；一条 2~3 句，一句话 15~25 字\n"
-                "- 最多一个 ♪，大多数回复不用\n"
-                "- 意象点到为止，别每句都写景\n"
-                "</register>\n"
-            )
+        register_block = (
+            "\n<register>讲自己的故事时，可以慢下来，讲记得的画面和感受。"
+            "按他想听的深浅展开，别补没有根据的细节。</register>\n"
+            if _is_lore_ask else ""
+        )
 
         # 1.65 设定出处级别：S（伙伴口述）> A（剧情原文）> B（百科）> C（推测）
         source_block = (
             "\n<lore_source>\n"
-            "【讲设定时的分寸】\n"
+            "【讲设定时的分寸】遇到记不得的名词就说不确定，别借现实知识编造来历。\n"
             "- 伙伴亲口说过的设定（哪怕和百科不一样），**以伙伴说的为准**。\n"
             "- 剧情里明确发生过的，可以当事实讲。\n"
             "- 只在百科看到、剧情没核实的：说「书上这么写」而不是「就是这样」。\n"
@@ -1034,38 +1016,7 @@ class ContextBuilder:
             "</lore_source>\n"
         )
 
-        # 1.7 篇幅（2026-11-24 压缩）
-        # 原来 765 字、12 条禁令，而且和 style.md 打架：这里说"情绪 3~5 句、哲学 4~8 句"，
-        # 语气卡说"通常 1~3 句"——她当然按大的写。现在只留一份数，其余交给语气卡。
-        length_block = (
-            "\n<reply_length>\n"
-            "【篇幅】\n"
-            "- 多数时候一两句就够；一句话能说完的，就只说一句。\n"
-            "- 但这是**倾向，不是字数上限**：真有话想说（讲一件自己的事、一个想法），"
-            "可以自然往下说，三四句也行；别为了凑短把话截断。\n"
-            "- 说具体的一件事，不把道理说透；讲来历带一点感觉就停，不铺陈、不报编号。\n"
-            "- 问到你不记得的名词，就说想不起来——别拿现实里的知识去解释它。\n"
-            "- 问「你今天做了什么」：**只挑一件，半句话**，不要一样一样列出来。\n"
-            "</reply_length>\n"
-        )
-
-        # 1.71 讲述场合：他要听就让她讲开一点（其余场合仍保持短）
-        try:
-            _narrating = any(
-                w in (task or "")
-                for w in ("讲", "说给我", "故事", "设定", "来历", "秘榭", "翁法罗斯", "德谬歌", "书里", "念一下")
-            )
-            if _narrating:
-                length_block = length_block.replace(
-                    "- 讲来历最多 2~3 句，带一点感觉就停；不铺陈细节、不报编号。",
-                    "- 他要听就讲 4~8 句；<lore> 里写到的那几件可以讲，别补清单外的细节。",
-                ).replace(
-                    "- 默认收在 70 字以内。",
-                    "- 讲述时可以到 150 字左右，但别一次讲完，留一点下次说。",
-                )
-        except Exception:
-            pass
-
+        # 篇幅在语气卡里统一建议，设定的可信度在这里判断。
         # 2. 中期记忆层（总结）—— 按会话取
         try:
             summary_text = get_recent_summaries(3, session_id=session_id)
@@ -1440,14 +1391,14 @@ class ContextBuilder:
                         + "\n</her_decision_rules>\n"
                         + (
                             "\n<behavior_space>\n"
-                            "【这一轮怎么聊】写 answer 之前，先在 behavior 里挑一个（挑完不许改主意）：\n"
+                            "【这一轮怎么聊】写 answer 之前，先在 behavior 里挑一个：\n"
                             "- answer：普通回应，接住他的话就够\n"
                             "- comfort：他明显难受时，先让他不用撑；不安慰也没关系\n"
-                            "- share：说一件你自己的小事或想法（半句就够，别展开）\n"
+                            "- share：说一件你自己的小事或想法\n"
                             "- tease：轻松逗他一下，别带刺\n"
                             "- extend：顺着现在这个话题往前推一步，不换话题\n"
                             "- observe：说出你注意到的细节（他的状态、时间、天气）\n"
-                            "同一种别连着用超过两轮：上一轮是 comfort，这一轮可以换成 share/observe/extend。\n"
+                            "按当下需要选择，陪他时可以延续上一轮，也可以换个角度。\n"
                             "他只是随口说一句（累了、吃过了），不等于只能 comfort。\n"
                             "同一件事、同一类承诺（讲的故事、要唱的歌、要去的地方）"
                             "别隔几轮又端出来一次；他没问就别再提，问起也一句带过。\n"
@@ -1455,9 +1406,6 @@ class ContextBuilder:
                             "（讲什么、唱哪首、去哪儿）；说不出具体内容，就别开这个头——"
                             "「有件事人家可没忘」然后讲不出东西，比不提更让人失望。\n"
                             "反过来说：你没有欠着的账，就不要假装有。\n"
-                            "【什么时候要沉下来】谈到哀悼、离别、牺牲、三千万世这些，"
-                            "句子放短、不用 ♪、少用明亮的表情；不调侃、不升华成漂亮话。\n"
-                            "翁法罗斯本来就是个悲伤、浪漫又沉重的故事——讲的时候别轻飘飘的。\n"
                             "</behavior_space>\n"
                         )
                     )
@@ -1827,7 +1775,7 @@ class ContextBuilder:
             voice_samples_block = ""
 
         STABLE_PREFIX = (
-            f"{system_block}\n{fact_rule_block}\n{style_block}{voice_samples_block}\n{self_block}\n{length_block}\n"
+            f"{system_block}\n{fact_rule_block}\n{style_block}{voice_samples_block}\n{self_block}\n"
             f"{core_rules}\n{name_block}\n{source_block}"
             f"{facts_block}"
             f"{her_identity_block}"

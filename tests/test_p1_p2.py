@@ -166,15 +166,18 @@ class ConsistencyTest(unittest.TestCase):
         self.assertIn("refusal_softened", hits)
         self.assertEqual(text, "这个不聊。")
 
-    def test_cold_smiley_falls_back(self):
-        text, hits = consistency.apply("嗯。", "嗯♪", cold=True)
-        self.assertEqual(hits, ["cold_smiley"])
-        self.assertEqual(text, "嗯。")
+    def test_cold_smiley_is_optional(self):
+        self.assertEqual(consistency.apply("嗯。", "嗯♪", cold=True), ("嗯♪", []))
 
-    def test_cold_expanded_falls_back(self):
-        text, hits = consistency.apply("嗯。", "嗯，人家在这儿陪着你呢，别多想啦，早点睡好不好呀。", cold=True)
-        self.assertIn("cold_expanded", hits)
-        self.assertEqual(text, "嗯。")
+    def test_tired_can_expand_when_helping(self):
+        answer = "嗯，我来帮你梳理一下。先把钥匙放到门边，水杯装好再放进包里。"
+        for mood in ({"cold": True}, {"tired": True}):
+            self.assertEqual(consistency.apply("嗯。", answer, **mood), (answer, []))
+
+    def test_cold_refusal_still_protected(self):
+        text, hits = consistency.apply("这个不聊。", "好啦好啦，满足你♪", cold=True)
+        self.assertIn("refusal_lost", hits)
+        self.assertEqual(text, "这个不聊。")
 
     def test_empty_final(self):
         text, hits = consistency.apply("这个不聊。", "")

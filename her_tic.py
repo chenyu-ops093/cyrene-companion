@@ -73,11 +73,40 @@ def catchphrase(lines: list[str], min_len: int = 5) -> str:
     return best
 
 
+# 转折口头禅：这几个词一出现就像模板（"倒是你"一次就够；其余要看两次）
+_TURNS_ONE = ("倒是你", "话说回来", "说真的")
+_TURNS_MANY = ("倒是", "不过", "说实话", "其实")
+
+
+def transition_hint(lines: list[str]) -> str:
+    """她最近两条里有没有用转折词起头。有就抬头提醒一句（只是建议）。"""
+    rows = [str(x or "") for x in (lines or [])][-2:]
+    if not rows:
+        return ""
+    used: dict[str, int] = {}
+    for x in rows:
+        for w in _TURNS_ONE + _TURNS_MANY:
+            if w in x:
+                used[w] = used.get(w, 0) + 1
+    hot = [w for w in _TURNS_ONE if w in used]
+    if not hot:
+        hot = [w for w, c in used.items() if c >= 2]
+    if not hot:
+        return ""
+    return (
+        f"\n\n【提示】你最近用过「{hot[0]}」来起转折（这不像你平常的说法）。"
+        "可以换个说法开头，直接说下去；需要照原话说时保留。"
+    )
+
+
 def hint(lines: list[str]) -> str:
+    trans = transition_hint(lines)
+    if trans:
+        return trans
     got = catchphrase(lines)
     if not got:
         return ""
     return (
         f"\n\n【提示】你最近几轮反复用同一个说法：「{got}」。"
-        "这一轮**换个讲法**，别再带这句；实在想收尾，就换个具体的动作或干脆收短。"
+        "可以换个讲法。需要照原话说时就保留。"
     )

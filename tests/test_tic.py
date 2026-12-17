@@ -30,6 +30,16 @@ class TicTest(unittest.TestCase):
         self.assertIn("余下的空白", hint)
         self.assertIn("换个讲法", hint)
 
+    def test_transition_word_once_is_reminded(self):
+        hint = her_tic.hint(["今天好累呀。倒是你呢，累不累？"])
+        self.assertIn("倒是你", hint)
+        self.assertIn("保留", hint)      # 建议口吻，不硬删
+        self.assertIn("倒是你", her_tic.transition_hint(["今天好累呀。倒是你呢"]))
+
+    def test_weak_transition_needs_two(self):
+        self.assertEqual(her_tic.transition_hint(["不过今天有点冷。"]), "")
+        self.assertNotEqual(her_tic.transition_hint(["不过今天有点冷。", "不过人家也还好。"]), "")
+
 
 if __name__ == "__main__":
     unittest.main()

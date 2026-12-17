@@ -1,15 +1,14 @@
-"""出口一致性守卫：润色改完之后，只查四件事。
+"""出口一致性守卫：润色改完之后，检查内容与立场。
 
 为什么放在出口
     入口的提示词只能给倾向；真正会漂的是「第二遍润色」——
-    它可能把拒绝改软、把冷改甜、把「伙伴」改成「专属」，
+    它可能把拒绝改软、把「伙伴」改成「专属」，
     也可能把草稿里没有的来历补进去。这里在发出去之前比一次。
 
 规则（只收高置信的，宁可漏，不可误杀）
     1. 禁词：终稿出现草稿没有的「专属 / 灵魂伴侣 / 主人 / 走过三千万世」。
-    2. 拒绝：草稿是拒绝，终稿却丢了拒绝，或出现「好啦好啦 / 对不起 / 满足你」这类软化。
-    3. 冷/倦：草稿没 ♪，终稿却补了 ♪。
-    4. 空终稿：润色返回空，退回草稿。
+    2. 拒绝：草稿是拒绝，终稿却丢了拒绝，或变成答应。单纯道歉或语气变温柔不算改口。
+    3. 空终稿：润色返回空，退回草稿。
 
 命中任何一条 → 用草稿（草稿是决策层给的，事实和立场更稳），并返回命中的规则名。
 """
@@ -38,14 +37,12 @@ _REFUSE = (
     "到此为止",
 )
 
-_SOFTEN = (
+_CONCESSION = ("满足你", "都依你", "陪你聊")
+_SOFTEN = _CONCESSION + (
     "好啦好啦",
     "对不起",
     "人家错了",
     "别生气",
-    "满足你",
-    "都依你",
-    "陪你聊",
 )
 
 _OWNERSHIP_ADDRESS = re.compile(r"(?:^|[，,。！？!?\s])专属(?:的)?(?:你|人家)")
@@ -85,14 +82,10 @@ def check(
     f_refuse = _has_any(f, _REFUSE)
     if d_refuse and not f_refuse:
         hits.append("refusal_lost")
-    if d_refuse and _has_any(f, _SOFTEN):
+    if d_refuse and _has_any(f, _SOFTEN if not f_refuse else _CONCESSION):
         hits.append("refusal_softened")
 
-    if (cold or tired) and ("♪" in f and "♪" not in d):
-        hits.append("cold_smiley")
-    if (cold or tired) and len(f) > len(d) + 20:
-        hits.append("cold_expanded")
-
+    # cold/tired 保留给旧调用方；语气和篇幅本身不构成内容错误。
     if _OWNERSHIP_ADDRESS.search(f) and not _OWNERSHIP_ADDRESS.search(d):
         hits.append("ownership")
 

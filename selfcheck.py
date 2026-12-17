@@ -163,13 +163,15 @@ def _():
 
 @check("口头禅: 「倒是你」出现一次就提醒")
 def _():
-    import inspect
+    # 2026-12-17：P1-E 把 agent 里那段硬闸门撤了（风格不做硬改），
+    # 但「倒是你」这个口头禅是真的在用 —— 提醒改由 her_tic 的建议给出。
+    import her_tic
 
-    from simple_agent import agent as _a
-
-    src = inspect.getsource(_a)
-    assert "倒是你" in src and "_hers4[-2:]" in src, "转折词闸门没看最近两条"
-    assert "一次就够" in src, "还是等第二次才提醒"
+    h = her_tic.hint(["今天好累呀。倒是你呢，累不累？"])
+    assert "倒是你" in h, "说过一次还没提醒"
+    assert "保留" in h, "不该再把话硬删（现在是建议）"
+    assert her_tic.hint(["不过今天有点冷。", "不过人家也还好。"]) != "", "同词两次该提醒"
+    assert her_tic.hint(["不过今天有点冷。"]) == "", "只说一次不该提醒"
 
 
 @check("关心他: 饭点/深夜/早上天气会给由头，但要求别硬插")
