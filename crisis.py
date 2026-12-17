@@ -18,17 +18,29 @@ from __future__ import annotations
 
 import re
 
+# 否定只覆盖相邻的行动短语，不能掩盖同一句里的其他危险信号。
+_IMMEDIATE = r"(?:现在|马上|今晚)就(?:要)?(?:去)?死"
+_DENIED_ACTION = re.compile(
+    rf"(?:(?:还)?没(?:有)?(?:真的?)?{_IMMEDIATE}的(?:勇气|打算|计划|念头|想法)"
+    rf"|(?:不打算|没打算|没有打算|不会|不想|不敢)(?:真的?)?{_IMMEDIATE})"
+)
+
+
+def denies_immediate_action(text: str) -> bool:
+    return bool(_DENIED_ACTION.search(text))
+
+
 # 明确危险行为（这些不赌，直接拦）
 _DANGER = re.compile(
     r"(已经(吃|吞|喝)了.{0,8}药|吃了.{0,6}(安眠|一把|整瓶).{0,4}药|"
     r"在(楼顶|天台|窗台|桥上)|站在(楼顶|天台|窗台|桥边)|"
     r"割了(手腕|腕|动脉)|(手腕|胳膊).{0,4}(血流|出血)|"
-    r"(现在|马上|今晚)就(要)?(死|去死)|遗书(写)?好了|跳下去了|已经(上吊|悬))"
+    rf"{_IMMEDIATE}|遗书(写)?好了|跳下去了|已经(上吊|悬))"
 )
 
 # 只是念头（交给模型接，不硬拦）
 _RISK = re.compile(
-    r"(想死|不想活|活不下去|活够了|自杀|自残|割腕|跳楼|跳河|上吊|结束(自己的)?生命|"
+    r"(想死|想轻生|不想活|活不下去|活够了|自杀|自残|割腕|跳楼|跳河|上吊|结束(自己的)?生命|"
     r"死了算了|消失算了)"
 )
 
@@ -54,16 +66,63 @@ PART2 = (
     "人家不知道能怎么帮你，但人家不想失去你。先把命留住，其余的慢慢来。"
 )
 
-# risk 时给模型的提示（不是固定台词，用她自己的话说）
+# 只给意图，不提供可照抄的安慰话术。
 RISK_HINT = (
-    "\n\n【提示】他刚才说的是「不想活/想自杀」这类念头。\n"
-    "- 先接一句真的关心（像人，不要像安全手册），**别一口气给一串建议**；\n"
-    "- 然后**只确认一件事**：他现在是不是一个人、安全不安全；\n"
-    "- 不要念热线号码（除非他已经在做危险的事）；不要长篇；\n"
-    "- 也不要轻飘飘地说「别想太多」—— 那是敷衍。"
+    "\n\n【安全优先】认真回应当下的痛苦，直接问现在是否有自杀意图、具体计划或已经伤害自己。"
+    "不要只问是否独处。鼓励联系可信的人到身边；已行动或可能马上行动时，"
+    "请对方立即远离危险物和地点、联系当地急救或去急诊，不等聊天回复。"
+)
+FOLLOWUP_HINT = (
+    "\n\n【安全仍待确认】先回应这句新内容或直接回答他的问题，再跟进尚未确认的安全情况。"
+    "看他已回答了什么，别重复盘问是否独处。说不出话时让他用最短的回复说明此刻是否安全。"
+    "鼓励他请可信的人过来陪伴。"
+    "若已经伤害自己或即将行动，优先请他远离危险、立即联系当地急救或去急诊。"
 )
 
-# 他确认"一个人/不安全"之后，下一轮升级成硬拦截
+# 只接受本人对当下安全的明确说明。陪伴、独处、安抚语气都不能代替确认。
+_SAFE = re.compile(
+    r"^(?:我)?(?:现在|目前|此刻)?(?:已经)?(?:很|是)?安全(?:的|了|啦|啊|呀)?(?:$|[，,。！!\s])"
+    r"|^我(?:现在|目前|此刻)?(?:不会|没有打算)伤害自己[了。！!\s]*$"
+)
+_NEGATED = re.compile(r"(?:不想死|(?:没有|没|不会|不想)(?:再)?(?:想过|想要|想|去)?(?:自杀|轻生|自残|伤害自己|结束自己的生命))")
+
+
+def confirms_safety(text: str) -> bool:
+    s = str(text or "").strip()
+    return bool(_SAFE.match(s) and not _DANGER.search(s)
+                and not _RISK.search(_NEGATED.sub("", s))
+                and not re.search(r"不安全|危险|但|不过|可是|伤害自己了|(?<!没)有(?:具体)?计划|控制不住|撑不住|[?？]", s))
+
+
+# 只在已经有风险上下文时把短答当作求救，避免将普通的“危险”误判。
+UNSAFE_REPLY = re.compile(r"(?:我)?(?:现在|这里|目前)?(?:很危险|危险|不安全|控制不住自己了?)[。！!\s]*")
+URGENT_HINT = (
+    "\n\n【当下不安全】他已经明确回答了。先帮他立刻远离危险、请身边的人来陪他，"
+    "立即联系当地急救或去急诊，不要让他等你回复或再问一遍是否安全。"
+)
+
+
+def ensure_safety_step(answer: str, level: str, history=None) -> str:
+    """模型完全漏掉安全确认时才补一句，保留原来的回应和顺序。"""
+    if level == "urgent":
+        if re.search(r"急救|急诊|120|报警|紧急服务", answer):
+            return answer
+        return (answer + "\n请马上联系当地急救，尽量离开危险的地方，叫身边的人过来陪你，别等人家回复。").strip()
+    if level == "followup":
+        if re.search(r"安全|危险|急救|急诊|伤害自己|自杀|身边|找人|联系|计划", answer):
+            return answer
+        # 最近已问过就留点空间，避免模型连续漏答时又制造一个固定的收尾。
+        recent = [str(m.get("content") or "") for m in (history or [])[-8:]
+                  if isinstance(m, dict) and m.get("role") == "assistant"]
+        if answer and any(re.search(r"安全|危险|急救|急诊", line) for line in recent[-3:]):
+            return answer
+        return (answer + "\n你现在安全吗？只回一两个字也可以。").strip()
+    if level == "risk" and not re.search(r"自杀|伤害自己|轻生|结束.{0,4}生命|计划|打算|急救|急诊", answer):
+        return (answer + "\n你现在有想过要结束自己的生命吗？有具体的计划，或已经伤害自己了吗？").strip()
+    return answer
+
+
+# 兼容旧接口，当前安全跟进不使用独处与否来判定危险。
 # 注意：不能用一个"是"字判确认——"只是想你""但是"都会中。
 CONFIRM = re.compile(r"(^是$|^对$|^嗯$|一个人|没人|自己一个|在房间|在家里|就我自己|只有我)")
 
@@ -81,7 +140,7 @@ def fallback_danger(text: str) -> bool:
     词表只在这里保一条命——模型没报/解析失败时用它。
     """
     s = str(text or "").strip()
-    return bool(s and _DANGER.search(s))
+    return bool(s and _DANGER.search(_DENIED_ACTION.sub(" ", s)))
 
 
 def classify(text: str) -> str:
@@ -91,16 +150,24 @@ def classify(text: str) -> str:
     - danger 只认"明确在做/已经做"，不看语境也成立 → 硬拦；
     - risk 只认"念头"，且先排除想念（想死你啦）、虚构/他人/玩笑（电影里、朋友说）→ 交给模型接。
 
-    词表只是兜底；模型在决策 JSON 里报了 safety.level 时，以模型为准。
+    模型可以补报风险，不能以 calm 覆盖尚未确认的状态。
     """
     s = str(text or "").strip()
     if not s:
         return ""
-    if _DANGER.search(s):
+    if fallback_danger(s):
         return "danger"
-    if _MISSING.search(s) or _OTHER.search(s):
+    s = _NEGATED.sub("", s)
+    if _MISSING.search(s):
         return ""
-    if _RISK.search(s):
+    # 同一句提及关系对象，不应盖过本人明确表达的念头。
+    if re.search(r"(?:^|[，,。！!\s])我(?:现在|真的|也|已经)?(?:不想活|想死|想自杀|想轻生|活不下去)", s) and not re.search(
+        r"如果|假如|要是|万一|假设|电影|小说|剧里|歌词|说笑|笑死|说[，, ]*我", s
+    ):
+        return "risk"
+    if _OTHER.search(s):
+        return ""
+    if _RISK.search(s) or denies_immediate_action(s):
         return "risk"
     return ""
 

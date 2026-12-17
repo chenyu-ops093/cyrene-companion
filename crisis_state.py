@@ -1,16 +1,12 @@
-"""危机"念头"之后的待确认状态：他说了"不想活"，下一轮确认"一个人"就升级。
-
-只存一件事：上一轮他提过念头。下一轮他确认（一个人/是/嗯）→ 升级成硬拦截。
-两轮内没下文就自己散 —— 不能一直挂着，否则一周后一句"嗯"都会触发。
-"""
+"""短期安全跟进。只保存时间，普通续谈不延长有效期，私聊与各群隔离。"""
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
-
-import json_store
 from pathlib import Path
+
+import crisis
+import json_store
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "crisis_state.json"
@@ -33,7 +29,7 @@ def pending(owner: str = "local") -> bool:
         if not at:
             return False
         age = (datetime.now() - datetime.strptime(at, "%Y-%m-%d %H:%M:%S")).total_seconds() / 60
-        if age > TTL_MINUTES:
+        if age >= TTL_MINUTES:
             clear(owner)
             return False
         return True
@@ -43,3 +39,22 @@ def pending(owner: str = "local") -> bool:
 
 def clear(owner: str = "local") -> None:
     json_store.update(STATE, lambda d: {k: v for k, v in d.items() if k != (owner or "local")}, _default())
+
+
+def begin_turn(owner: str, text: str) -> str:
+    """返回本轮安全处理级别。新风险优先，不能用模型的 calm 代替用户确认。"""
+    level = crisis.classify(text)
+    if level == "risk" and crisis.denies_immediate_action(text) and pending(owner):
+        # 回答了上一轮的问题，不重启整套初次询问，也不直接解除关注。
+        return "followup"
+    if level:
+        set_pending(owner)
+        return level
+    if not pending(owner):
+        return ""
+    if crisis.UNSAFE_REPLY.fullmatch(text.strip()):
+        return "urgent"
+    if crisis.confirms_safety(text):
+        clear(owner)
+        return ""
+    return "followup"

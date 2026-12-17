@@ -129,6 +129,10 @@ _TASTE_WORDS = (
 
 _EMOTION_WORDS = (
     "难过",
+    "分手了",
+    "失恋",
+    "呜呜",
+    "讨厌我",
     "难受",
     "想哭",
     "哭了",
@@ -1720,13 +1724,21 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
     except Exception as _exc_rel:
         get_logger().debug("关系称呼记录失败（忽略）：%s", _exc_rel)
 
-    # 危机：由她自己在决策 JSON 里判（safety.level），代码只执行。
-    # 词表只剩一条兜底：明确在做/已经做了的危险行为，不赌模型。
-    try:
-        import crisis as _crisis
+    import crisis as _cr0
+    import crisis_state as _cs
 
-        if _crisis.fallback_danger(task):
-            _p1, _p2 = _crisis.parts()
+    _crisis_key = owner or session_id or "local"
+    if str(session_id or "").startswith("qq_g"):
+        _crisis_key = f"group:{session_id}:{owner or 'local'}"
+    try:
+        _crisis_level = _cs.begin_turn(_crisis_key, task)
+    except Exception as exc:
+        get_logger().warning("安全状态读写失败，按当前输入判断：%s", exc)
+        _crisis_level = _cr0.classify(task)
+    _crisis_now = bool(_crisis_level)
+    try:
+        if _crisis_level == "danger":
+            _p1, _p2 = _cr0.parts()
 
             def _slow():
                 yield _p1
@@ -1868,7 +1880,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         _guest_now = bool(_gm0.is_guest(owner or "local"))
     except Exception:
         _guest_now = False
-    if not _guest_now and not _in_group:
+    if not _crisis_now and not _guest_now and not _in_group:
         try:
             _direct = _direct_tool_reply(_TASK_CORE, owner or "local", session_id or "")
         except Exception:
@@ -2079,6 +2091,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         )
 
         observations: list[dict] = []
+        decision = None  # 快速通道跳过决策
         final_answer: str | None = None
         _sting_now = False   # 这轮她"被那句话绊住"了（走情感通道、不润色、不补暗号）
         seen_calls: set[str] = set()
@@ -2087,7 +2100,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         steps = max(1, int(max_steps or DEFAULT_MAX_STEPS))
 
         # 让她自己决定这一轮要不要"思考"（只问一次）
-        _emo_early = bool(task) and any(w in task for w in _EMOTION_WORDS)
+        _emo_early = _crisis_now or any(w in (task or "") for w in _EMOTION_WORDS)
         _t_gate = (task or "").strip()
         _trivial = bool(_t_gate) and len(_t_gate) <= 14 and not image
         _music_now = "伙伴发来一首音乐" in (task or "")
@@ -2106,21 +2119,25 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
         _turn_deco = ""
         # 在生成前判断危机和现有情绪，危机优先于表达建议。
-        _crisis_now = False
-        _crisis_risk_hint = ""
+        _crisis_risk_hint = _cr0.RISK_HINT if _crisis_level == "risk" else ""
+        if _crisis_level == "urgent":
+            _crisis_risk_hint = _cr0.URGENT_HINT
+        elif _crisis_level == "followup":
+            _crisis_risk_hint = _cr0.FOLLOWUP_HINT
+            if _cr0.denies_immediate_action(task):
+                _crisis_risk_hint += (
+                    "\n他否认了立刻行动，安全仍未确认。接住这个回答，不把轻生说成勇气问题。"
+                    "简短跟进尚未回答的一件事即可，避免重复上一轮的一串问题。"
+                )
+        if _crisis_now:
+            record({"event": "safety_context", "level": _crisis_level})
         _cold_now = False
         try:
-            import crisis as _cr0
             import cold_mood as _cm0
 
-            _crisis_level = _cr0.classify(task)
-            _crisis_now = _crisis_level in ("danger", "risk")
-            # worry/risk 档没有固定台词，给她一段"怎么接"的提示（以前这个变量从未赋值）
-            _crisis_risk_hint = _cr0.RISK_HINT if _crisis_level == "risk" else ""
             _cold_now = bool(_cm0.get(owner or "local")) or is_scolded(task)
         except Exception as exc:
-            # 这里以前是 except: pass —— crisis.classify 不存在时，危机态的形状抑制会静默失效
-            get_logger().debug("危机/余冷判定失败（按未命中处理）：%s", exc)
+            get_logger().debug("余冷判定失败：%s", exc)
         try:
             # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
             _turn_deco = "" if _crisis_now else _build_turn_deco(task, history, session_id, owner, record)
@@ -2290,30 +2307,19 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 _emo_recent = "".join(_users[-2:])
             except Exception:
                 _emo_recent = ""
-            _emo_blob = str(task or "") + "\n" + _emo_recent
-            _emo_ctx = bool(_emo_blob.strip()) and any(w in _emo_blob for w in _EMOTION_WORDS)
+            _emo_ctx = _emo_early or any(w in _emo_recent for w in _EMOTION_WORDS)
             if _emo_ctx:
                 _task_for_prompt += (
-                    "\n\n【提示】伙伴最近这几句里带着情绪（不一定是这一句）。\n"
-                    "· 让他知道你听见的是哪件事、哪个词；回应那件事本身就好——"
-                    "不必每轮都先原样引他的话再破折号，也别只说\"你很难过\"\n"
-                    "· 2~3 句就够，别写长段落；不要分析原因、不要给方案、不要说\"会好的/要加油/想开点\"\n"
-                    "· 要引具体的事，只许引 <partner_recent>（他自己做过的事）；"
-                    "【绝不能】把你自己今天的事（三餐、读书、留苹果）说成伙伴做的\n"
-                    "· 如果 <partner_recent> 里有合适的，就具体提一件（例如「你把报告写完了」），比空话有用\n"
-                    "· 不要用「证据/证明」这类词，也别举事实去反驳他的感受\n"
-                    "· 不要二选一问他「想让人家陪着，还是想说说」；直接说你会陪着他就好。\n"
-                    "· 别每轮都用同一句开场或收尾（比如每次都\"人家听见了\"、每轮都\"人家在这儿\"）；换个说法。\n"
-                    "· 如果他卡在一件具体的事上，可以给一个具体的小样本（你自己会怎么做、或一件小事），但不替他下结论。\n"
-                    "· 如果他这一句已经转轻松了，不要硬把他拉回难过；可以轻轻带一句，或先陪他现在的轻松。\n"
+                    "\n\n【情绪回应】跟着他这一句走。说出新的遭遇就聊那件事；直接问你时先回答，再关心他。"
+                    "他在自责时，留意具体的委屈和付出，别替他评判整段关系。已转话题就跟过去。\n"
+                    "· 不必每轮都先原样引他的话。少点评字数、措辞或轻重，别每轮都用同一句开场或收尾。"
+                    "可以只说一句，或自然问一个你真想了解的细节，留点空白。\n"
+                    "· 只依据他讲过的事，不把自己的经历安给他。文字里看不到他的动作、听不到他的声音。"
                 )
-
-            # 危机念头：给她怎么接的提示（不是固定台词）
-            try:
+                if any(w in (task or "") for w in ("呜呜", "说不出", "不想说")):
+                    _task_for_prompt += "\n· 他现在可能很难说话，简短陪伴就好，别追问经过。"
                 if _crisis_risk_hint:
                     _task_for_prompt += _crisis_risk_hint
-            except Exception:
-                pass
 
             # 他只发了个表情/暗号：别自己起话题、别进歌里
             try:
@@ -2690,6 +2696,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     )
                     _fast_ok = bool(
                         step == 0
+                        and not _emo_early
                         and _t
                         and len(_t) <= 60
                         and not image
@@ -3053,32 +3060,20 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         except Exception:
             pass
 
-        # 她自己判的 safety：danger 才硬拦，worry 只记一笔（不念热线）
-        try:
-            import crisis as _cr_s
-
-            _lvl = _cr_s.resolve(decision)
-            if _lvl:
-                record({"event": "safety_level", "level": _lvl})
+        # 模型可以补报风险。平静的语气不能替代本人确认。
+        _lvl = _cr0.resolve(decision)
+        if _lvl:
+            record({"event": "safety_level", "level": _lvl})
+        if _lvl == "danger" or (_lvl == "worry" and not _cr0.confirms_safety(task)):
             if _lvl == "danger":
-                final_answer = _cr_s.hard_text()
+                final_answer = _cr0.hard_text()
                 record({"event": "crisis_hard", "by": "self"})
-            elif _lvl == "worry":
+            if not _crisis_now or _lvl == "danger":
                 try:
-                    import crisis_state as _cs_w
-
-                    _cs_w.set_pending(owner or "local")
-                except Exception:
-                    pass
-            elif _lvl == "calm":
-                try:
-                    import crisis_state as _cs_c
-
-                    _cs_c.clear(owner or "local")
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                    _cs.set_pending(_crisis_key)
+                except Exception as exc:
+                    get_logger().warning("安全状态写入失败：%s", exc)
+            _crisis_now = True
 
         # 她提到了哪件旧事 → 记一次；提满 2 次就结掉，以后不主动提
         try:
@@ -3108,7 +3103,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
         # 同一个问题别问第二遍（"睡得怎么样"已经问过两轮了，别换个说法再问）
         try:
-            if final_answer:
+            if final_answer and not _crisis_now:
                 import ask_once as _aq
 
                 _settled_topics = []
@@ -3157,7 +3152,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
         # 记一笔"这一轮问了哪些话题"：同一个话题 3 天内不再问（称呼就是这么被反复问的）
         try:
-            if final_answer:
+            if final_answer and not _crisis_now:
                 import ask_once as _aq2
 
                 _aq2.note_asked(
@@ -3297,8 +3292,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         elif final_answer and not (_cold_now or _sting_now):
             final_answer = ensure_sticker(final_answer, task)
 
+        if _crisis_now and _lvl != "danger":
+            _checked = _cr0.ensure_safety_step(final_answer or "", _crisis_level or "risk", history)
+            if _checked != final_answer:
+                record({"event": "safety_fallback"})
+                final_answer = _checked
+
         # 情感类：不再二次润色 —— 草稿本身更真，润色容易变成套话
-        if (_emo_early or _sting_now) and final_answer:
+        if (_crisis_now or _emo_early or _sting_now) and final_answer:
             record({"event": "output_mode", "mode": "emotion_draft", "chars": len(final_answer)})
             answer_stream = _single_stream(final_answer)
         elif _fast_stream is not None:
@@ -3555,7 +3556,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             try:
                 import care_tier as _ct4
 
-                if _ct4.danger_level(task or "") == "ambiguous":
+                if not _crisis_now and _ct4.danger_level(task or "") == "ambiguous":
                     _sents = [s for s in _ct4._sentences(_out) if not _ct4.EMERGENCY_PAT.search(s)]
                     _out = _stage("care_trim", _out, "".join(_sents).strip() or _out, "模糊伤情·删报警句")
                 else:
