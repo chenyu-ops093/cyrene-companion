@@ -309,7 +309,11 @@ class ContextBuilder:
     ) -> str:
         # 0. 本轮有效状态（由 agent.state_arbiter 算一次；没有就按无状态）
         _st: dict = state if isinstance(state, dict) else {}
-        _suppress_care = bool(_st.get("crisis") or _st.get("privacy") or _st.get("quiet"))
+        _perm: dict = _st.get("permissions") if isinstance(_st.get("permissions"), dict) else {}
+        _suppress_care = bool(
+            _st.get("crisis") or _st.get("privacy") or _st.get("quiet") or _st.get("no_guess")
+            or _perm.get("allow_followup_question") is False
+        )
 
         # 1. 系统层
         system_block = self._system_block(tool_desc)
@@ -1676,8 +1680,8 @@ class ContextBuilder:
                 retrieval["heavy"] = {"id": _picked.get("id"), "code": _picked.get("code")}
         except Exception:
             heavy_block = ""
-        if _st.get("crisis") or _st.get("privacy") or _st.get("quiet"):
-            heavy_block = ""     # 他要安静/隐私或危机时，不掏她那句重的话
+        if _st.get("crisis") or _st.get("privacy") or _st.get("quiet") or _st.get("no_guess"):
+            heavy_block = ""     # 他要安静/隐私/别猜心思或危机时，不掏她那句重的话
 
         # 最终拼装：人设 -> 事实归属 -> 已记事实 -> 日记 -> 语气卡 -> 总结 -> 长时记忆 -> 心情 -> 短期历史 -> 工具 -> 当前任务
         # 顺序很重要：**稳定的放前面，易变的放后面**。
@@ -1782,8 +1786,8 @@ class ContextBuilder:
         try:
             import relationship as _rel
 
-            if not str(owner or "").startswith("qq_"):
-                _rel.maybe_advance(owner or "local")
+            # 关系只在 agent 里每轮推进一次；这里只读（工具多步不会重复升）
+            if not str(owner or "").startswith("qq_") and _perm.get("allow_relationship_prompt", True):
                 relationship_block = _rel.block(owner or "local")
         except Exception:
             relationship_block = ""

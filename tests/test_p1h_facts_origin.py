@@ -158,15 +158,23 @@ class CorrectionFallbackTest(_TempFacts):
             A._learn_facts({}, self.owner, "t1", lambda e: None, task="今天吃了面")
         self.assertEqual(self.facts(), {})
 
-    def test_no_extract_when_decision_declared_facts(self):
+    def test_unified_path_replaces_old_key_even_if_model_declared_it(self):
+        """模型自己用旧键申报后果：纠正路径仍要把旧键换掉（P1-H.1）。"""
         import simple_agent.agent as A
 
-        with mock.patch.object(A, "_chat_json", side_effect=AssertionError("不该调用")):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        with mock.patch.object(
+            A, "_extract_corrected_facts",
+            return_value=({"小满": "男孩子，上小学"}, ["外甥女"]),
+        ):
             A._learn_facts(
-                {"facts": {"袜子图案": "黄底蓝鲨鱼"}}, self.owner, "t2", lambda e: None,
-                task="看错了，袜子是黄底蓝鲨鱼",
+                {"facts": {"外甥女": "小满，男孩子，上小学"}},
+                self.owner, "t2", lambda e: None, task="说错了，小满是男孩子",
             )
-        self.assertEqual(self.facts()["袜子图案"]["value"], "黄底蓝鲨鱼")
+        f = self.facts()
+        self.assertNotIn("外甥女", f)
+        self.assertIn("小满", f)
+        self.assertIn("男孩子", f["小满"]["value"])
 
     def test_extract_survives_model_error(self):
         import simple_agent.agent as A
@@ -175,6 +183,91 @@ class CorrectionFallbackTest(_TempFacts):
         with mock.patch.object(A, "_chat_json", side_effect=RuntimeError("boom")):
             A._learn_facts({}, self.owner, "t3", lambda e: None, task="说错了，小满是男孩子")
         self.assertIn("外甥女", self.facts())   # 抽取失败 → 不删旧事实
+
+
+class FactReplaceSafetyTest(_TempFacts):
+    """P0-1：新事实没落库就不删旧键；删之前还要确认新旧是同一件事。"""
+
+    def _run(self, decision, task, extraction, history=None):
+        import simple_agent.agent as A
+
+        events = []
+        with mock.patch.object(A, "_extract_corrected_facts", return_value=extraction):
+            A._learn_facts(decision, self.owner, "t", events.append, task=task, history=history)
+        return events
+
+    def test_no_delete_when_write_fails(self):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        self.store.upsert_fact = lambda *a, **k: False
+        events = self._run(
+            {}, "说错了，小满是男孩子",
+            ({"小满": "男孩子，上小学"}, ["外甥女"]),
+        )
+        self.assertIn("外甥女", self.facts())        # 写入失败 → 旧事实还在
+        self.assertIn("not_saved", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
+
+    def test_no_delete_with_only_drop(self):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        events = self._run({}, "说错了，小满是男孩子", ({}, ["外甥女"]))
+        self.assertIn("外甥女", self.facts())        # 模型只给 drop、没有新事实 → 不删
+        self.assertNotIn("fact_removed_stale", [e.get("event") for e in events])
+
+    def test_same_key_not_deleted(self):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        self._run(
+            {"facts": {"外甥女": "小满，男孩子，上小学"}}, "说错了，小满是男孩子",
+            ({"外甥女": "小满，男孩子，上小学"}, ["外甥女"]),
+        )
+        self.assertIn("外甥女", self.facts())        # 新旧键同名 → 只能改值，不能删
+        self.assertIn("男孩子", self.facts()["外甥女"]["value"])
+
+    def test_unrelated_target_not_deleted(self):
+        facts_apply.apply(self.owner, {"喜欢的颜色": "蓝色"}, origin="user")
+        events = self._run({}, "说错了，小满是男孩子", ({"小满": "男孩子"}, ["喜欢的颜色"]))
+        self.assertIn("喜欢的颜色", self.facts())    # 和这条纠正对不上 → 不删
+        self.assertIn("weak_link", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
+
+    def test_successful_replacement_removes_old(self):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        events = self._run({}, "说错了，小满是男孩子", ({"小满": "男孩子，上小学"}, ["外甥女"]))
+        self.assertNotIn("外甥女", self.facts())
+        self.assertIn("小满", self.facts())
+        self.assertIn("fact_removed_stale", [e.get("event") for e in events])
+
+
+class FactOriginPerFactTest(_TempFacts):
+    """P1-H.2：同一句里的多来源、多轮梦境 → 逐条判来源。"""
+
+    def test_per_clause_origin(self):
+        from simple_agent.agent import _origin_for_fact
+
+        mixed = "梦里我养了一只狗叫冬瓜，但现实里我养的是猫叫咪咪"
+        self.assertEqual(_origin_for_fact("狗的名字", "冬瓜", mixed), "dream")
+        self.assertEqual(_origin_for_fact("猫的名字", "咪咪", mixed), "user")
+        self.assertEqual(_origin_for_fact("假设的猫", "咪咪", "假设我养了一只猫叫咪咪"), "invented")
+
+    def test_short_follow_up_inherits_previous_turn_origin(self):
+        from simple_agent.agent import _origin_for_fact
+
+        hist = [
+            {"role": "user", "content": "昨晚我做了个梦，梦见自己养了一只狗"},
+            {"role": "assistant", "content": "它叫什么呀？"},
+        ]
+        self.assertEqual(_origin_for_fact("狗的名字", "冬瓜", "冬瓜", hist), "dream")
+        self.assertEqual(_origin_for_fact("狗的名字", "冬瓜", "冬瓜"), "user")
+
+    def test_learn_facts_stores_per_fact_origin(self):
+        import simple_agent.agent as A
+
+        mixed = "梦里我养了一只狗叫冬瓜，但现实里我养的是猫叫咪咪"
+        with mock.patch.object(A, "_extract_corrected_facts", return_value=({}, [])):
+            A._learn_facts(
+                {"facts": {"狗的名字": "冬瓜", "猫的名字": "咪咪"}},
+                self.owner, "t-origin", lambda e: None, task=mixed,
+            )
+        f = self.facts()
+        self.assertEqual(f["狗的名字"]["origin"], "dream")
+        self.assertEqual(f["猫的名字"]["origin"], "user")
 
 
 if __name__ == "__main__":

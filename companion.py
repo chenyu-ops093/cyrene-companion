@@ -335,10 +335,17 @@ def compose(reason: str, owner: str = OWNER, session_id: str = "") -> str:
                     _hu = f"大概 {max(1, round(_mins / 60))} 个小时"
                 else:
                     _hu = f"大概 {max(1, round(_mins / 60 / 24))} 天"
-                scene = (
-                    f"伙伴{_hu}没出声了（他多半只是忙了一阵子，不是好几天没来）。"
-                    "你有点想他，想轻轻搭一句。"
-                )
+                if _mins < 24 * 60:
+                    scene = (
+                        f"伙伴{_hu}没出声了（他多半只是忙了一阵子，不是好几天没来）。"
+                        "你有点想他，想轻轻搭一句。"
+                    )
+                else:
+                    # 长间隔就别说"不是好几天没来"——前后自相矛盾（2026-12-17 评审）
+                    scene = (
+                        f"伙伴{_hu}没出声了（确实隔了好一阵）。"
+                        "你有点想他，想轻轻搭一句。"
+                    )
                 idle_line = (
                     "【关于时间】不许写出你算不准的时间词：不要说「这些天」「好几天」「好久没见你」"
                     "「你怎么不说话了」「为什么不理人家」这类话——你只知道他隔了一阵子没出声，"
@@ -520,6 +527,14 @@ def tick(notify=None, owner: str = OWNER, now: datetime | None = None, force: st
 
     正常路径先问 deliberate：说 / 等 / 沉默。它说不发，就真的不发。
     """
+    # 安全待确认 / 他刚说了不想讲私事 → 不主动打扰（状态仲裁的统一许可）
+    try:
+        import state_arbiter as _sa
+
+        if not _sa.can_proactive(owner):
+            return {"sent": False, "info": {"action": "silence", "why": "安全跟进或隐私状态中，不主动打扰"}}
+    except Exception:
+        pass
     if force:
         reason = force
         info = {"action": "speak", "why": f"手动触发（{force}）"}

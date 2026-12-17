@@ -58,6 +58,11 @@ RULES = {
 事实来源要带（梦/想象/现实）|写事实时标 origin，提示词注明|-|p1h_facts_origin|不可
 事实纠正优先于合并|他明说看错/改期时（P1-H）|fact_corrected|p1h_facts_origin|不可
 危机时边界截断让位（P1-B/C）|出口 flirt 标记处|boundary_cutoff_suppressed|state_arbiter|不可
+安全声明的矛盾不解除待确认（P0-2）|入口安全判定|-|crisis_guard|不可
+普通吃药不当过量拦截（P0-2）|入口危险判定|-|crisis_guard|不可
+带说明的不安全回答按紧急处理（P0-2）|有安全待确认时|-|crisis_guard|不可
+纠正时新事实落库成功才删旧键（P0-1）|事实写入后|fact_drop_skipped|p1h_facts_origin|不可
+事实来源逐条判断（P1-H.2）|事实写入|-|p1h_facts_origin|不可
 """,
 "行为": """
 事实安全优先于边界、人格与语气|决策与润色共用 persona.PRIORITY_LINE|-|p1_p2|服从高优先级
@@ -68,6 +73,9 @@ RULES = {
 想安静就应一声（P1-J）|决策提示 · _wants_quiet|quiet_ask|p1j_rhythm|他再开口可继续聊
 隐私/安静压过表达建议（P1-B/C）|state_arbiter 每轮一次|state_arbitration|state_arbiter|风格可例外
 纠正/改期兜底抽取（P1-H）|模型未申报 facts 的纠正轮|fact_extract|p1h_facts_origin|不可
+安全跟进只追仍不明确的一点（P1-J.1）|安全跟进提示|safety_state|crisis_guard|用户回答后更新
+隐私/别猜心思分开记、按话题与解除（P1-I）|state_arbiter · privacy_space|no_guess_hint|p1i_privacy|用户主动重开可聊
+关系/回访/主动消息受许可约束（P1-B）|state_arbiter permissions|state_arbitration|state_arbiter|各模块自己决定怎么做
 不索取安慰、不用保证掩盖风险 · 原则 8、17、18|决策提示|-|无|紧急时优先协助
 亲密边界累计计数|当轮自标越界等，统计计数事件|boundary_count|部分 p1e|触发后按档执行
 被冒犯的入口兜底拒绝|仅开启输入守卫时|boundary_block|无|可关闭入口兜底

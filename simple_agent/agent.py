@@ -607,13 +607,67 @@ def _looks_like_correction(task: str) -> bool:
     )
 
 
-def _origin_from_task(task: str) -> str:
-    """这一轮学到的事实来自现实、梦，还是一起编的（写库时带上，召回时能说清）。"""
-    t = str(task or "")
-    if any(w in t for w in ("梦里", "梦见", "做梦", "梦到", "梦中")):
+_DREAM_WORDS = ("梦里", "梦见", "做梦", "梦到", "梦中")
+_INVENTED_WORDS = ("编的", "编个", "编了", "假设", "假如", "假装", "想象", "逗你玩", "开玩笑")
+_REAL_WORDS = ("现实里", "实际上", "真的", "确实", "不是梦", "真养")
+_CHAR_SKIP = set("的了我他她它们是在有和与也就都还")
+
+
+def _chars(text: str) -> set[str]:
+    return {
+        c for c in str(text or "")
+        if c not in _CHAR_SKIP and (("\u4e00" <= c <= "\u9fff") or c.isalnum())
+    }
+
+
+def _origin_of_text(text: str) -> str:
+    t = str(text or "")
+    if any(w in t for w in _DREAM_WORDS):
         return "dream"
-    if any(w in t for w in ("编的", "编个", "编了", "假设", "假如", "假装", "想象", "逗你玩", "开玩笑")):
+    if any(w in t for w in _INVENTED_WORDS):
         return "invented"
+    if any(w in t for w in _REAL_WORDS):
+        return "user"
+    return ""
+
+
+def _origin_from_task(task: str) -> str:
+    """整句来源（旧入口）。逐条判断见 _origin_for_fact。"""
+    return _origin_of_text(task) or "user"
+
+
+def _origin_for_fact(key: str, value: str, task: str, history=None) -> str:
+    """逐条判来源：这条事实落在哪个分句里；短回话沿用上一轮情境。"""
+    import re as _re
+
+    t = str(task or "")
+    cls = [c for c in _re.split(r"[，,。；;！!？?\n]+", t) if c.strip()]
+    toks = _chars(key) | _chars(value)
+    best, best_score = "", 0
+    for c in cls:
+        sc = len(toks & _chars(c))
+        if sc > best_score:
+            best, best_score = c, sc
+    if best and best_score:
+        o = _origin_of_text(best)
+        if o:
+            return o
+        o = _origin_of_text(t)
+        if o:
+            return o
+    # 多轮延续：只给很短的回话（"冬瓜"）继承上一轮的说法
+    if len(t.strip()) <= 8:
+        try:
+            users = [
+                str(m.get("content") or "") for m in list(history or [])[-4:]
+                if isinstance(m, dict) and m.get("role") == "user"
+            ]
+        except Exception:
+            users = []
+        for prev in reversed(users[-2:]):
+            o2 = _origin_of_text(prev)
+            if o2:
+                return o2
     return "user"
 
 
@@ -674,11 +728,26 @@ def _extract_corrected_facts(owner: str, task: str, record=None) -> tuple[dict, 
     return out, drop
 
 
-def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "") -> None:
+def _same_fact(old_key: str, old_value: str, new_facts: dict, task: str) -> bool:
+    """旧键和新事实是不是同一件事（防止把不相干的旧事实删掉）。"""
+    if not new_facts:
+        return False
+    old_c = _chars(old_key) | _chars(old_value)
+    new_c: set[str] = set()
+    for k, v in new_facts.items():
+        new_c |= _chars(k) | _chars(v)
+    if old_c & new_c:
+        return True
+    t = _chars(task)
+    return bool((old_c & t) and (new_c & t))
+
+
+def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "",
+                 history=None) -> None:
     """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
 
-    - 只接受"短的键值对"，太长的丢弃（防止模型把整段话塞进来）
-    - 一次最多 3 条
+    - 只接受"短的键值对"，太长的丢弃；一次最多 3 条
+    - 纠正/改期：统一走抽取；新事实落库成功后才删旧键（且新旧必须像同一件事）
     - 失败只记 trace，绝不影响这一轮对话
     """
     if not isinstance(decision, dict):
@@ -686,7 +755,6 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
     raw = decision.get("facts") or decision.get("remember") or decision.get("partner_facts")
 
     learned: dict[str, str] = {}
-    _drop: list[str] = []
     if isinstance(raw, dict) and raw:
         for key, value in list(raw.items())[:MAX_FACTS_PER_TURN]:
             text_key = str(key or "").strip()[:MAX_FACT_KEY_CHARS]
@@ -695,7 +763,6 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
                 continue
             ok, why = _accept_fact(text_key, text_value, task)
             if not ok:
-                # 只在 trace 里留一笔：为什么没记（不影响回复）
                 record(
                     {
                         "step": "fact_dropped",
@@ -707,14 +774,28 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
                 )
                 continue
             learned[text_key] = text_value
-    # 他明确在纠正/改期，但模型这一轮没申报 facts → 兜底抽一次（只在这类轮次）
-    if not learned and _looks_like_correction(task or ""):
+
+    correction = _looks_like_correction(task or "")
+    _drop: list[str] = []
+    if correction:
+        # 统一纠正路径：不论模型有没有申报，都抽一次；旧键名以抽取结果为准
         try:
-            learned, _drop = _extract_corrected_facts(owner or "local", task or "", record)
+            ext_facts, ext_drop = _extract_corrected_facts(owner or "local", task or "", record)
         except Exception:
-            learned, _drop = {}, []
-    if not learned and not _drop:
+            ext_facts, ext_drop = {}, []
+        if ext_facts:
+            for _dk in ext_drop:
+                learned.pop(_dk, None)    # 旧键名不再写回
+            for _k, _v in ext_facts.items():
+                learned.setdefault(_k, _v)
+            _drop = [k for k in ext_drop if k and k not in learned]
+    if not learned:
         return
+
+    try:
+        origins = {k: _origin_for_fact(k, v, task or "", history) for k, v in learned.items()}
+    except Exception:
+        origins = {}
 
     try:
         from session_store import store as _store
@@ -725,8 +806,7 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
 
             res = _fa.apply(
                 owner or "local", learned, turn_id,
-                origin=_origin_from_task(task),
-                correction=_looks_like_correction(task),
+                origin=_origin_from_task(task), origins=origins, correction=correction,
             )
         except Exception:
             res = {"saved": {}, "conflicts": {}, "corrected": []}
@@ -747,12 +827,36 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
             record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
         for _k in (res.get("corrected") or []):
             record({"step": "fact_corrected", "event": "fact_corrected", "key": _k})
-        for _dk in (_drop or []):
-            try:
-                if _store.delete_fact(owner or "local", _dk):
-                    record({"step": "fact_removed_stale", "event": "fact_removed_stale", "key": _dk})
-            except Exception:
-                pass
+
+        # 只有新事实真的落库了，才允许删旧键；还要确认新旧说的是同一件事
+        if _drop:
+            if not saved:
+                for _dk in _drop:
+                    record({"step": "fact_drop_skipped", "event": "fact_drop_skipped", "key": _dk, "why": "not_saved"})
+            else:
+                try:
+                    _cur = {
+                        str(it.get("key") or ""): str(it.get("value") or "")
+                        for it in _store.list_facts(owner or "local", limit=60) or []
+                    }
+                except Exception:
+                    _cur = {}
+                for _dk in _drop:
+                    if _dk in saved:
+                        record({"step": "fact_drop_skipped", "event": "fact_drop_skipped", "key": _dk, "why": "same_key"})
+                        continue
+                    _old_v = _cur.get(_dk)
+                    if _old_v is None:
+                        record({"step": "fact_drop_skipped", "event": "fact_drop_skipped", "key": _dk, "why": "not_found"})
+                        continue
+                    if not _same_fact(_dk, _old_v, saved, task or ""):
+                        record({"step": "fact_drop_skipped", "event": "fact_drop_skipped", "key": _dk, "why": "weak_link"})
+                        continue
+                    try:
+                        if _store.delete_fact(owner or "local", _dk):
+                            record({"step": "fact_removed_stale", "event": "fact_removed_stale", "key": _dk})
+                    except Exception:
+                        pass
         if res.get("conflicts"):
             try:
                 import fact_judge as _fj
@@ -2173,7 +2277,18 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         if _crisis_level == "urgent":
             _crisis_risk_hint = _cr0.URGENT_HINT
         elif _crisis_level == "followup":
-            _crisis_risk_hint = _cr0.FOLLOWUP_HINT
+            # 按"已经知道什么/还缺什么"给跟进方向，而不是每轮同一套问卷
+            try:
+                _crisis_risk_hint = _cs.followup_hint(_crisis_key) or _cr0.FOLLOWUP_HINT
+                record(
+                    {
+                        "event": "safety_state",
+                        "known": sorted((_cs.known(_crisis_key) or {}).keys()),
+                        "turns": _cs.turns(_crisis_key),
+                    }
+                )
+            except Exception:
+                _crisis_risk_hint = _cr0.FOLLOWUP_HINT
             if _cr0.denies_immediate_action(task):
                 _crisis_risk_hint += (
                     "\n他否认了立刻行动，安全仍未确认。接住这个回答，不把轻生说成勇气问题。"
@@ -2201,6 +2316,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         _turn_deco = "" if _crisis_now else str(_effective.get("text") or "")
         _privacy_hint = "" if _crisis_now else str((_effective.get("hints") or {}).get("privacy") or "")
         _quiet_ask = str((_effective.get("hints") or {}).get("quiet") or "")
+        _no_guess_hint = "" if _crisis_now else str((_effective.get("hints") or {}).get("no_guess") or "")
 
         try:
             _repeat_kind, _repeat_tip = ("", "") if _crisis_now else _repeat_suggestion(task, history)
@@ -2208,6 +2324,63 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 record({"event": "repeat_suggestion", "kind": _repeat_kind})
         except Exception:
             _repeat_tip = ""
+
+        # 关系推进：每轮只走一次（以前在上下文装配里，工具多步会重复进）
+        try:
+            import relationship as _rel_once
+
+            _rel_once.maybe_advance(owner or "local")
+        except Exception:
+            pass
+
+        # 阅读回访 / 记忆回访：每轮只判断一次（不许在工具多步里反复判断/推进）
+        _book_ask_item = None
+        _book_ask_text = ""
+        _recall_item = None
+        _recall_text = ""
+        _perm = _effective.get("permissions") if isinstance(_effective.get("permissions"), dict) else {}
+        try:
+            if not _crisis_now and _perm.get("allow_book_ask", True):
+                import book_ask as _ba
+
+                _book_ask_item = _ba.due(task or "", group=bool(_in_group), emo=bool(_emo_early))
+                _ba.stash(_book_ask_item)
+                if _book_ask_item:
+                    _book_ask_text = _ba.hint_text(_book_ask_item)
+        except Exception:
+            _book_ask_item, _book_ask_text = None, ""
+        try:
+            if not _crisis_now and _perm.get("allow_memory_recall", True):
+                import memory_recall as _mr
+
+                _cand = _mr.pick(
+                    task or "", owner or "local", group=bool(_in_group), emo=bool(_emo_early)
+                )
+                if _cand and _effective.get("privacy"):
+                    # 隐私只约束那件事本身：跟它无关的回访照常
+                    try:
+                        import json as _json2
+
+                        import privacy_space as _ps2
+
+                        if _ps2.relates(
+                            owner or "local", _json2.dumps(_cand, ensure_ascii=False), scope=session_id
+                        ):
+                            _cand = None
+                    except Exception:
+                        pass
+                _recall_item = _cand
+                if _recall_item:
+                    _recall_text = _mr.hint(_recall_item)
+                    record(
+                        {
+                            "event": "recall_pick",
+                            "kind": _recall_item.get("kind"),
+                            "days": _recall_item.get("days"),
+                        }
+                    )
+        except Exception:
+            _recall_item, _recall_text = None, ""
 
         for step in range(steps):
             state["steps"] = step + 1
@@ -2218,6 +2391,8 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 _task_for_prompt += _privacy_hint
             if locals().get("_quiet_ask"):
                 _task_for_prompt += _quiet_ask
+            if locals().get("_no_guess_hint"):
+                _task_for_prompt += _no_guess_hint
             if locals().get("_ly_hint"):
                 _task_for_prompt = _task_for_prompt + _ly_hint
             # 追问：他还在问刚才那件事 → 换一件没说的说，别重复
@@ -2544,44 +2719,13 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             except Exception:
                 pass
 
-            # 读完一章 → 也许顺带问他一句（限流在 book_ask 里）
-            _book_ask_item = None
-            try:
-                import book_ask as _ba
+            # 读完一章 → 也许顺带问他一句（每轮判断一次，见循环外）
+            if _book_ask_item:
+                _task_for_prompt += _book_ask_text
 
-                _book_ask_item = _ba.due(
-                    task or "", group=bool(_in_group), emo=bool(_emo_early)
-                )
-                _ba.stash(_book_ask_item)
-                if _book_ask_item:
-                    _task_for_prompt += _ba.hint_text(_book_ask_item)
-            except Exception:
-                _book_ask_item = None
-
-            # 记忆回访：想起他前阵子说的事（低频，接得上才提）
-            # 他刚说了有件事不想讲 → 这一轮不回访、不绕着提（P1-I）
-            _recall_item = None
-            if not locals().get("_privacy_hint"):
-                try:
-                    import memory_recall as _mr
-
-                    _recall_item = _mr.pick(
-                        task or "",
-                        owner or "local",
-                        group=bool(_in_group),
-                        emo=bool(_emo_early),
-                    )
-                    if _recall_item:
-                        _task_for_prompt += _mr.hint(_recall_item)
-                        record(
-                            {
-                                "event": "recall_pick",
-                                "kind": _recall_item.get("kind"),
-                                "days": _recall_item.get("days"),
-                            }
-                        )
-                except Exception:
-                    _recall_item = None
+            # 记忆回访（每轮判断一次；他要安静/隐私时按 permission 与 topic 过滤）
+            if _recall_item:
+                _task_for_prompt += _recall_text
 
             # 话题消音：最近说过太多次的事，这轮别再提
             try:
@@ -2870,6 +3014,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                     record=record,
                     # 用他真正说的那句（task_full），不是去掉群聊/文件正文后的判定句
                     task=task_full or task or "",
+                    history=history,
                 )
 
             if isinstance(decision, dict) and decision.get("tired"):

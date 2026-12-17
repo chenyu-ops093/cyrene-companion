@@ -53,6 +53,36 @@ class PrivacyHintTest(unittest.TestCase):
         privacy_space.note("u1", "今天吃了面")
         self.assertEqual(privacy_space.hint("u1"), "")
 
+    def test_new_decline_phrasings(self):
+        for t in ("去哪里就不说了。", "这个让我留一点自己的空间吧。", "那件事我就先不讲了"):
+            self.assertTrue(privacy_space.declines(t), t)
+
+    def test_release_clears_state(self):
+        privacy_space.note("u1", "明晚的事我想自己留着")
+        self.assertTrue(privacy_space.active("u1"))
+        self.assertEqual(privacy_space.note("u1", "算了，我还是想告诉你"), "released")
+        self.assertEqual(privacy_space.hint("u1"), "")
+
+    def test_scope_isolation_private_and_group(self):
+        privacy_space.note("u1", "那封信的内容我不想讲", scope="qq_p1")
+        self.assertNotEqual(privacy_space.hint("u1", scope="qq_p1"), "")
+        self.assertEqual(privacy_space.hint("u1", scope="qq_g2"), "")
+        self.assertEqual(privacy_space.hint("u2", scope="qq_p1"), "")
+
+    def test_topic_scope_for_recall(self):
+        privacy_space.note("u1", "那封信的内容我不想讲", scope="s1")
+        self.assertTrue(privacy_space.relates("u1", "那封信的事后来怎么样了", scope="s1"))
+        self.assertFalse(privacy_space.relates("u1", "你还记得我上次说的那只猫吗？", scope="s1"))
+        self.assertFalse(privacy_space.relates("u1", "那封信的事", scope="s2"))
+
+    def test_no_guess_is_not_privacy(self):
+        privacy_space.note("u1", "别猜我藏了事，我真的只是没说而已")
+        h = privacy_space.hint("u1")
+        self.assertIn("别替他编没说出口的动机", h)
+        self.assertIn("别猜", h)
+        self.assertFalse(privacy_space.active("u1", kind="privacy"))
+        self.assertTrue(privacy_space.active("u1", kind="no_guess"))
+
     def test_wiring_in_agent(self):
         import simple_agent.agent as A
         import state_arbiter

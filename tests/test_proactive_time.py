@@ -33,13 +33,19 @@ class _FakeClient:
 
 class MissingPromptTest(unittest.TestCase):
     def _gen(self, minutes_ago=180):
+        import her_day
+
         calls = []
         now = datetime(2026, 12, 15, 18, 30, 0)
+        # today_card / _life_details 也可能调模型 → 测试里必须隔开，
+        # 否则 calls[0] 不一定是主动消息那次（2026-12-17 评审指出的 flaky 根因）
         with mock.patch.object(companion, "last_user_message_at",
                                return_value=now - timedelta(minutes=minutes_ago)), \
              mock.patch.object(companion, "_now", return_value=now), \
              mock.patch.object(companion, "latest_session_id", return_value="s1"), \
              mock.patch.object(companion, "_recent_context", return_value="伙伴：抱抱昔涟"), \
+             mock.patch.object(her_day, "today_card", return_value={}), \
+             mock.patch.object(companion, "_life_details", return_value=""), \
              mock.patch.object(agent, "client", _FakeClient(calls)):
             text = companion.compose("missing", owner="local")
         prompt = calls[0]["messages"][0]["content"] if calls else ""
@@ -55,6 +61,7 @@ class MissingPromptTest(unittest.TestCase):
     def test_long_gap_uses_days_not_grandiose(self):
         _, prompt = self._gen(3 * 24 * 60)
         self.assertIn("大概 3 天", prompt)
+        self.assertNotIn("不是好几天没来", prompt)   # 长间隔别自相矛盾
 
     def test_short_gap_not_days(self):
         _, prompt = self._gen(200)

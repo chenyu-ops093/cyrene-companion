@@ -34,6 +34,29 @@ def _record(record, event):
             pass
 
 
+def can_proactive(owner=None, session_id=None) -> bool:
+    """这一会儿能不能主动发消息（安全待确认、或刚说了不想讲私事 → 不打扰）。
+
+    只读判断，不推进任何状态；给 companion/主动消息入口用。
+    """
+    owner = owner or "local"
+    try:
+        import crisis_state as _cs
+
+        if _cs.pending(owner):
+            return False
+    except Exception:
+        pass
+    try:
+        import privacy_space as _ps
+
+        if _ps.active(owner, scope=session_id) or _ps.active_any(owner):
+            return False
+    except Exception:
+        pass
+    return True
+
+
 def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) -> dict:
     """算这一轮的有效状态。只调用一次（react 每轮开头 / _build_turn_deco 兼容入口）。"""
     owner = owner or "local"
@@ -43,6 +66,7 @@ def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) 
         "crisis": crisis,
         "crisis_level": str(crisis_level or ""),
         "privacy": False,
+        "no_guess": False,
         "quiet": False,
         "cold": False,
         "tired": False,
@@ -50,32 +74,47 @@ def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) 
         "states": [],
         "suppressed": [],      # 只有原因码，不含原文
         "text": "",
-        "hints": {"privacy": "", "quiet": ""},
+        "hints": {"privacy": "", "quiet": "", "no_guess": ""},
+        "permissions": {},
     }
     suppressed = out["suppressed"]
 
-    # 1) 他的请求：没想讲的私事 / 想安静（高于她的状态与表达建议）
+    # 1) 他的请求：没想讲的私事 / 别猜心思 / 想安静（高于她的状态与表达建议）
     privacy_hint = ""
+    no_guess_hint = ""
     try:
         import privacy_space as _ps
 
-        _ps.note(owner, task)
-        privacy_hint = _ps.hint(owner) or ""
+        _ps.note(owner, task, scope=session_id)
+        _p_hint = _ps.hint(owner, scope=session_id) or ""
+        _p_rec = _ps.get(owner, scope=session_id) or {}
+        _p_kind = str(_p_rec.get("kind") or ("privacy" if _p_hint else ""))
+        if _p_kind == "no_guess":
+            no_guess_hint = _p_hint
+        elif _p_kind == "privacy":
+            privacy_hint = _p_hint
     except Exception:
-        privacy_hint = ""
+        privacy_hint, no_guess_hint = "", ""
     privacy = bool(privacy_hint)
+    no_guess = bool(no_guess_hint)
     quiet = wants_quiet(task)
     out["privacy"] = privacy
+    out["no_guess"] = no_guess
     out["quiet"] = quiet
     if crisis:
         if privacy:
             suppressed.append("privacy_hint:crisis")
+        if no_guess:
+            suppressed.append("no_guess_hint:crisis")
         if quiet:
             suppressed.append("quiet_hint:crisis")
     else:
         out["hints"]["privacy"] = privacy_hint
         if privacy:
             _record(record, {"event": "privacy_hint"})
+        out["hints"]["no_guess"] = no_guess_hint
+        if no_guess:
+            _record(record, {"event": "no_guess_hint"})
         if quiet:
             out["hints"]["quiet"] = (
                 "\n\n【他想静静】他说想安静 / 暂时不想说：应一声短的就好"
@@ -115,9 +154,9 @@ def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) 
         if mood in ("cold", "tired"):
             suppressed.append("proud:" + mood)
 
-        allow_style = not (privacy or quiet)
+        allow_style = not (privacy or quiet or no_guess)
         if not allow_style:
-            why = "privacy" if privacy else "quiet"
+            why = "privacy" if privacy else ("no_guess" if no_guess else "quiet")
             for _k in ("shape", "soft_ok", "proud"):
                 suppressed.append(f"{_k}:{why}")
 
@@ -175,6 +214,8 @@ def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) 
         states.append("crisis")
     if privacy:
         states.append("privacy")
+    if no_guess:
+        states.append("no_guess")
     if quiet:
         states.append("quiet")
     if cold:
@@ -182,6 +223,18 @@ def resolve(owner=None, session_id=None, task="", crisis_level="", record=None) 
     if out["tired"]:
         states.append("tired")
     out["states"] = states
+
+    # 4) 行为许可：仲裁器只说"现在适不适合做"，怎么做出各模块自己定；
+    #    状态本身仍可读（例如他要安静，她依然记得昨天发生了什么）
+    allow_social = not (crisis or quiet or privacy or no_guess)
+    out["permissions"] = {
+        "allow_style_suggestion": allow_social,
+        "allow_memory_recall": not (crisis or quiet),
+        "allow_book_ask": allow_social,
+        "allow_relationship_prompt": allow_social,
+        "allow_proactive_contact": not (crisis or privacy or no_guess),
+        "allow_followup_question": allow_social,
+    }
     _record(
         record,
         {

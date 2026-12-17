@@ -45,7 +45,7 @@ def _existing(owner: str) -> dict[str, str]:
 
 def apply(
     owner: str, facts: dict, turn_id: str | None = None, origin: str | None = None,
-    correction: bool = False,
+    correction: bool = False, origins: dict | None = None,
 ) -> dict:
     """返回 {"saved": {...}, "conflicts": {...}}。
 
@@ -75,6 +75,9 @@ def apply(
         val = str(v or "").strip()[:80]
         if not key or not val:
             continue
+        # 逐条来源（梦/想象/现实），没给就退回整轮的 origin
+        _orig = (origins or {}).get(key) if isinstance(origins, dict) else None
+        _orig = _orig or origin
 
         # 同一话题只用一条：认得出是哪个话题，就合并进正名，不建冲突
         # （称呼这种"说过就算了"的，合并完标 settled；口味这种并存的，留在 open 让人自然提起）
@@ -84,7 +87,7 @@ def apply(
             merged = fact_topic.merge(prev[1] if prev else "", val, topic)
             canon = fact_topic.canonical_key(topic)
             if fact_topic.remember(
-                owner, canon, merged, settled=fact_topic.never_ask(topic), origin=origin
+                owner, canon, merged, settled=fact_topic.never_ask(topic), origin=_orig
             ):
                 saved[canon] = merged
                 cur[canon] = merged
@@ -105,13 +108,13 @@ def apply(
             if str(_pend.get("key") or "") == key:
                 fact_conflict.clear(owner)
             # 同一个值，但来源变了（梦里 → 现实里确认）：只更新来源
-            if origin and cur_origin.get(key) not in (None, "", origin):
+            if origin and cur_origin.get(key) not in (None, "", _orig):
                 try:
                     _store().upsert_fact(
-                        owner, key, val_bare, source_turn=turn_id, origin=origin
+                        owner, key, val_bare, source_turn=turn_id, origin=_orig
                     )
                     saved[key] = val_bare
-                    cur_origin[key] = origin
+                    cur_origin[key] = _orig
                 except Exception:
                     pass
             continue
@@ -121,7 +124,7 @@ def apply(
             # 他明确重申了新说法 → 采纳，不再问
             fact_conflict.clear(owner)
             try:
-                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=origin):
+                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig):
                     saved[key] = val_bare
                     cur[key] = val_bare
             except Exception:
@@ -131,7 +134,7 @@ def apply(
             if correction:
                 # 他明说了"看错了/其实是…"——这是纠正，直接换成新说法，不合并、不挂待问
                 try:
-                    if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=origin):
+                    if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig):
                         saved[key] = val_bare
                         cur[key] = val_bare
                         corrected.append(key)
@@ -153,7 +156,7 @@ def apply(
             conflicts[key] = (old_bare, val_bare)
             continue
         try:
-            if _store().upsert_fact(owner, key, val, source_turn=turn_id, origin=origin):
+            if _store().upsert_fact(owner, key, val, source_turn=turn_id, origin=_orig):
                 saved[key] = val
         except Exception:
             pass
