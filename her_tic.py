@@ -68,7 +68,12 @@ def catchphrase(lines: list[str], min_len: int = 5) -> str:
     best = best.strip("，。！？、~～…♪ \n")
     if len(best) < min_len:
         return ""
-    if any(s in best for s in _STOP) and len(best) < 12:
+    # 只看去掉「人家/伙伴/什么…」这些泛词之后还剩多少：剩下太少就不算口头禅
+    # （原来的写法会把「人家就在这儿不」这种整句重复也放过——2026-12-17 安静场景实测）
+    core = best
+    for _w in _STOP:
+        core = core.replace(_w, "")
+    if len(core) < 4:
         return ""
     return best
 
