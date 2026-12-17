@@ -20,11 +20,14 @@ class RhythmTest(unittest.TestCase):
 
     def test_quiet_ask_hint_is_wired(self):
         import simple_agent.agent as A
+        import state_arbiter
 
         src = inspect.getsource(A.react)
         self.assertIn("_quiet_ask", src)
-        self.assertIn("他想静静", src)
-        self.assertIn("不解释自己会怎么陪", src)
+        self.assertIn("state_arbiter", src)
+        arb = inspect.getsource(state_arbiter)
+        self.assertIn("他想静静", arb)
+        self.assertIn("不解释自己会怎么陪", arb)
 
     def test_quiet_ask_detection(self):
         import privacy_space

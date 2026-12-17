@@ -9,6 +9,7 @@ import shutil
 import sys
 import unittest
 import uuid
+from unittest import mock
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -126,6 +127,54 @@ class FactCorrectionTest(_TempFacts):
         self.assertTrue(_looks_like_correction("看错了，是黄底蓝鲨鱼"))
         self.assertTrue(_looks_like_correction("周末行程改期了"))
         self.assertFalse(_looks_like_correction("今天吃了面"))
+
+
+class CorrectionFallbackTest(_TempFacts):
+    """P1-H 补：纠正/改期而模型没申报 facts → 兜底抽一次。"""
+
+    def test_extract_when_decision_has_no_facts(self):
+        import simple_agent.agent as A
+
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        calls = []
+
+        def fake(prompt, model=None):
+            calls.append(prompt)
+            return {"facts": {"小满": "男孩子，上小学"}, "drop": ["外甥女"]}, None
+
+        with mock.patch.object(A, "_chat_json", side_effect=fake):
+            A._learn_facts({}, self.owner, "t-fallback", lambda e: None, task="说错了，小满是男孩子")
+        self.assertEqual(len(calls), 1)
+        f = self.facts()
+        self.assertNotIn("外甥女", f)           # 旧键名（性别写错）被删
+        self.assertIn("小满", f)
+        self.assertEqual(f["小满"]["value"], "男孩子，上小学")
+        self.assertEqual(f["小满"]["origin"], "user")
+
+    def test_no_extract_when_not_correction(self):
+        import simple_agent.agent as A
+
+        with mock.patch.object(A, "_chat_json", side_effect=AssertionError("不该调用")):
+            A._learn_facts({}, self.owner, "t1", lambda e: None, task="今天吃了面")
+        self.assertEqual(self.facts(), {})
+
+    def test_no_extract_when_decision_declared_facts(self):
+        import simple_agent.agent as A
+
+        with mock.patch.object(A, "_chat_json", side_effect=AssertionError("不该调用")):
+            A._learn_facts(
+                {"facts": {"袜子图案": "黄底蓝鲨鱼"}}, self.owner, "t2", lambda e: None,
+                task="看错了，袜子是黄底蓝鲨鱼",
+            )
+        self.assertEqual(self.facts()["袜子图案"]["value"], "黄底蓝鲨鱼")
+
+    def test_extract_survives_model_error(self):
+        import simple_agent.agent as A
+
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        with mock.patch.object(A, "_chat_json", side_effect=RuntimeError("boom")):
+            A._learn_facts({}, self.owner, "t3", lambda e: None, task="说错了，小满是男孩子")
+        self.assertIn("外甥女", self.facts())   # 抽取失败 → 不删旧事实
 
 
 if __name__ == "__main__":

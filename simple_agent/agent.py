@@ -280,7 +280,7 @@ context_builder = ContextBuilder()
 
 
 def build_prompt(task, observations, history, retrieval=None, session_id=None, memory_scope=None,
-                 owner=None, current_turn_id=None):
+                 owner=None, current_turn_id=None, state=None):
     # 动态生成工具的说明，传给 context_builder
     tool_desc = "\n".join(
         f"- {name}: {info['desc']} 参数: {json.dumps(info['args'], ensure_ascii=False)}"
@@ -306,6 +306,7 @@ def build_prompt(task, observations, history, retrieval=None, session_id=None, m
         journal=journal_text,
         style=style_card(),
         current_turn_id=current_turn_id,
+        state=state,
     )
 
 
@@ -589,14 +590,9 @@ def _accept_fact(key: str, value: str, task: str) -> tuple[bool, str]:
 
 def _wants_quiet(task: str) -> bool:
     """他说想安静 / 暂时不想说了吗。"""
-    t = str(task or "")
-    return any(
-        w in t
-        for w in (
-            "想安静", "安静一会儿", "安静一会", "想静静", "让我静静",
-            "想一个人待", "先别说话", "别问了", "有点烦，不说原因",
-        )
-    )
+    import state_arbiter
+
+    return state_arbiter.wants_quiet(task)
 
 
 def _looks_like_correction(task: str) -> bool:
@@ -621,6 +617,63 @@ def _origin_from_task(task: str) -> str:
     return "user"
 
 
+def _extract_corrected_facts(owner: str, task: str, record=None) -> tuple[dict, list]:
+    """他明确在纠正/改期、而模型这一轮没申报 facts 时，补抽一次。
+
+    只在"纠正类"轮次用（有明确线索词），一次最多 2 条；失败就不记。
+    返回 (要写入的 facts, 要删掉的旧键名)。
+    """
+    try:
+        from session_store import store as _st
+
+        rows = _st.list_facts(owner or "local", limit=30) or []
+    except Exception:
+        rows = []
+    known = "\n".join(
+        f"- {it.get('key')}：{it.get('value')}" for it in rows if it.get("key")
+    ) or "（还没有）"
+    prompt = (
+        "你在帮一个中文陪伴角色整理「关于伙伴的事实」。伙伴刚才在纠正/改期。\n\n"
+        "已有的关于他的事实（键：值）：\n" + known + "\n\n"
+        "他刚才说：「" + str(task or "") + "」\n\n"
+        '只输出 JSON：{"facts": {"键": "更正后的值"}, "drop": ["要删掉的旧键名"]}\n'
+        "规则：\n"
+        "1. 只记这句里明确更正/改期的事，最多 2 条；没有就 {\"facts\": {}}。\n"
+        "2. 能对上已有事实的，用同一个键名；值写更正后的说法。\n"
+        "3. 如果旧键名本身就写错了（比如键写的是「外甥女」，其实他是外甥/男孩），"
+        "把旧键名放进 drop，再用正确或中性的键名重新记。\n"
+        "4. 值只用他这句里说到的，不编造；只输出 JSON，不要别的话。"
+    )
+    try:
+        data, _ = _chat_json(prompt, model=MODEL)
+    except Exception as exc:
+        if record:
+            record({"event": "fact_extract_failed", "why": type(exc).__name__})
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, []
+    raw = data.get("facts")
+    out: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for k, v in list(raw.items())[:2]:
+            key = str(k or "").strip()[:MAX_FACT_KEY_CHARS]
+            val = str(v or "").strip()[:MAX_FACT_VALUE_CHARS]
+            if not key or not val:
+                continue
+            ok, _why = _accept_fact(key, val, task)
+            if ok:
+                out[key] = val
+    drop: list[str] = []
+    if isinstance(data.get("drop"), list):
+        for x in data["drop"][:3]:
+            s = str(x or "").strip()[:20]
+            if s:
+                drop.append(s)
+    if record:
+        record({"event": "fact_extract", "n": len(out), "drop": len(drop)})
+    return out, drop
+
+
 def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "") -> None:
     """从模型输出的 JSON 里捡出 {"facts": {...}}，存进 facts 表。
 
@@ -631,30 +684,36 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
     if not isinstance(decision, dict):
         return
     raw = decision.get("facts") or decision.get("remember") or decision.get("partner_facts")
-    if not isinstance(raw, dict) or not raw:
-        return
 
     learned: dict[str, str] = {}
-    for key, value in list(raw.items())[:MAX_FACTS_PER_TURN]:
-        text_key = str(key or "").strip()[:MAX_FACT_KEY_CHARS]
-        text_value = str(value or "").strip()[:MAX_FACT_VALUE_CHARS]
-        if not text_key or not text_value:
-            continue
-        ok, why = _accept_fact(text_key, text_value, task)
-        if not ok:
-            # 只在 trace 里留一笔：为什么没记（不影响回复）
-            record(
-                {
-                    "step": "fact_dropped",
-                    "event": "fact_dropped",
-                    "key": text_key,
-                    "value": text_value[:40],
-                    "why": why,
-                }
-            )
-            continue
-        learned[text_key] = text_value
-    if not learned:
+    _drop: list[str] = []
+    if isinstance(raw, dict) and raw:
+        for key, value in list(raw.items())[:MAX_FACTS_PER_TURN]:
+            text_key = str(key or "").strip()[:MAX_FACT_KEY_CHARS]
+            text_value = str(value or "").strip()[:MAX_FACT_VALUE_CHARS]
+            if not text_key or not text_value:
+                continue
+            ok, why = _accept_fact(text_key, text_value, task)
+            if not ok:
+                # 只在 trace 里留一笔：为什么没记（不影响回复）
+                record(
+                    {
+                        "step": "fact_dropped",
+                        "event": "fact_dropped",
+                        "key": text_key,
+                        "value": text_value[:40],
+                        "why": why,
+                    }
+                )
+                continue
+            learned[text_key] = text_value
+    # 他明确在纠正/改期，但模型这一轮没申报 facts → 兜底抽一次（只在这类轮次）
+    if not learned and _looks_like_correction(task or ""):
+        try:
+            learned, _drop = _extract_corrected_facts(owner or "local", task or "", record)
+        except Exception:
+            learned, _drop = {}, []
+    if not learned and not _drop:
         return
 
     try:
@@ -670,7 +729,7 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
                 correction=_looks_like_correction(task),
             )
         except Exception:
-            res = {"saved": {}, "conflicts": {}}
+            res = {"saved": {}, "conflicts": {}, "corrected": []}
         saved = res.get("saved") or {}
         for _k, (_old, _new) in (res.get("conflicts") or {}).items():
             # 两种说法并存/改口：先合并记下，后台判官再看要不要问（不挡这一轮回复）
@@ -688,6 +747,12 @@ def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task:
             record({"step": "facts", "event": "fact_learned", "facts": saved, "owner": owner})
         for _k in (res.get("corrected") or []):
             record({"step": "fact_corrected", "event": "fact_corrected", "key": _k})
+        for _dk in (_drop or []):
+            try:
+                if _store.delete_fact(owner or "local", _dk):
+                    record({"step": "fact_removed_stale", "event": "fact_removed_stale", "key": _dk})
+            except Exception:
+                pass
         if res.get("conflicts"):
             try:
                 import fact_judge as _fj
@@ -1528,71 +1593,16 @@ def strip_sticker_codes(text: str) -> str:
 
 
 def _build_turn_deco(task: str, history, session_id, owner, record=None) -> str:
-    """每轮只算一次：tired / shape / soft_ok / proud。
+    """每轮只算一次的有效提示词。现在是 state_arbiter.resolve 的兼容入口。
 
-    优先级：cold/sting > tired > shape > soft_ok > proud；
-    一轮最多两条；tired 生效时不再给 shape（两条会打架）。
+    优先级：危机 > 他的隐私/安静请求 > 余冷 > 倦 > 表达建议；一轮最多两条。
     """
-    parts: list[str] = []
-    mood = ""
     try:
-        import cold_mood as _cm0
+        import state_arbiter as _sa
 
-        if _cm0.get(owner or "local"):
-            mood = "cold"
+        return _sa.resolve(owner, session_id, task, record=record).get("text", "")
     except Exception:
-        pass
-    try:
-        import tired as _td
-
-        # 先判再推进：否则第 3 次进来 turns 已是 3，active() 直接清掉 → 只给 2 轮
-        _tb = _td.block(owner or "local")
-        _td.tick(owner or "local")
-        if _tb:
-            parts.append(_tb)
-            mood = "tired"
-    except Exception:
-        pass
-    if not mood:   # 冷/倦的时候都不给"形状"限制，她那会儿不需要额外规矩
-        try:
-            import shape as _sh
-
-            _sb = _sh.block(session_id)
-            if _sb:
-                parts.append(_sb)
-                if record:
-                    record({"event": "style_suggestion", "kind": "shape"})
-        except Exception:
-            pass
-    if len(parts) < 2:
-        try:
-            import soft_ok as _so
-
-            _s2 = _so.block(session_id)
-            if _s2:
-                parts.append(_s2)
-                if record:
-                    record({"event": "style_suggestion", "kind": "soft_ok"})
-        except Exception:
-            pass
-    try:
-        import proud as _pr_t
-
-        _pr_t.tick(session_id)   # 每轮都走一格（不然冷却数的是"被夸次数"）
-    except Exception:
-        pass
-    if len(parts) < 2:
-        try:
-            import proud as _pr
-
-            _p2 = _pr.block(session_id, task or "", mood=mood)
-            if _p2:
-                parts.append(_p2)
-                if record:
-                    record({"event": "style_suggestion", "kind": "proud"})
-        except Exception:
-            pass
-    return "".join(parts[:2])
+        return ""
 
 
 def _quote_needs_buffer(text: str) -> bool:
@@ -2178,11 +2188,19 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             _cold_now = bool(_cm0.get(owner or "local")) or is_scolded(task)
         except Exception as exc:
             get_logger().debug("余冷判定失败：%s", exc)
+        # 每轮一次的有效状态：危机 > 他的隐私/安静请求 > 余冷 > 倦 > 表达建议
         try:
-            # 危机/风险时不给她任何"形状"限制：那会儿只需要稳稳接住
-            _turn_deco = "" if _crisis_now else _build_turn_deco(task, history, session_id, owner, record)
-        except Exception:
-            _turn_deco = ""
+            import state_arbiter as _sa
+
+            _effective = _sa.resolve(
+                owner, session_id, task, crisis_level=_crisis_level, record=record
+            )
+        except Exception as exc:
+            get_logger().debug("状态仲裁失败（按无状态继续）：%s", exc)
+            _effective = {}
+        _turn_deco = "" if _crisis_now else str(_effective.get("text") or "")
+        _privacy_hint = "" if _crisis_now else str((_effective.get("hints") or {}).get("privacy") or "")
+        _quiet_ask = str((_effective.get("hints") or {}).get("quiet") or "")
 
         try:
             _repeat_kind, _repeat_tip = ("", "") if _crisis_now else _repeat_suggestion(task, history)
@@ -2190,32 +2208,6 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 record({"event": "repeat_suggestion", "kind": _repeat_kind})
         except Exception:
             _repeat_tip = ""
-
-        # 他没想讲的私事：记一笔，接下来一轮里只提醒"别追问、别猜、别暗示"（P1-I）
-        _privacy_hint = ""
-        try:
-            import privacy_space as _ps
-
-            _ps.note(owner or "local", task)
-            if not _crisis_now:
-                _privacy_hint = _ps.hint(owner or "local")
-            if _privacy_hint:
-                record({"event": "privacy_hint"})
-        except Exception:
-            _privacy_hint = ""
-
-        # 他说想安静 / 暂时不想说：一句短的就好，不解释自己会怎么陪、不追问（P1-J）
-        _quiet_ask = ""
-        try:
-            if _wants_quiet(task):
-                _quiet_ask = (
-                    "\n\n【他想静静】他说想安静 / 暂时不想说：应一声短的就好"
-                    "（不追问原因，不解释自己会怎么陪，也别连着安抚）。"
-                    "他重新开口、换话题时，跟着他的新话题走。\n"
-                )
-                record({"event": "quiet_ask"})
-        except Exception:
-            _quiet_ask = ""
 
         for step in range(steps):
             state["steps"] = step + 1
@@ -2821,6 +2813,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 memory_scope=memory_scope,
                 owner=owner,
                 current_turn_id=turn_id,
+                state=_effective,
             )
             _dump_ctx["prompt"] = prompt   # 只留最后一轮的（出口落盘时取指纹）
             step_started = time.time()
@@ -3019,9 +3012,11 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             _rm1.record(owner or "local", task or "")
                         except Exception:
                             pass
-                        if _bnd5.should_cutoff(owner or "local"):
+                        if _bnd5.should_cutoff(owner or "local") and not _crisis_now:
                             final_answer = _bnd5.cutoff_line(owner or "local")
                             record({"event": "boundary_cutoff", "n": _n_flirt})
+                        elif _bnd5.should_cutoff(owner or "local"):
+                            record({"event": "boundary_cutoff_suppressed", "by": "crisis"})
                 except Exception:
                     pass
 

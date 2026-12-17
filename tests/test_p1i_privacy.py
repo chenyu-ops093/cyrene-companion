@@ -55,10 +55,13 @@ class PrivacyHintTest(unittest.TestCase):
 
     def test_wiring_in_agent(self):
         import simple_agent.agent as A
+        import state_arbiter
 
         src = inspect.getsource(A.react)
-        self.assertIn("privacy_space", src)
+        self.assertIn("state_arbiter", src)
         self.assertIn("_privacy_hint", src)
+        self.assertIn("privacy_hint", src)
+        self.assertIn("privacy_space", inspect.getsource(state_arbiter))
 
 
 if __name__ == "__main__":

@@ -57,6 +57,7 @@ RULES = {
 上一轮时间与内容排除本轮|决策装配 · timegap、last_talk|-|last_talk、P1A|不可
 事实来源要带（梦/想象/现实）|写事实时标 origin，提示词注明|-|p1h_facts_origin|不可
 事实纠正优先于合并|他明说看错/改期时（P1-H）|fact_corrected|p1h_facts_origin|不可
+危机时边界截断让位（P1-B/C）|出口 flirt 标记处|boundary_cutoff_suppressed|state_arbiter|不可
 """,
 "行为": """
 事实安全优先于边界、人格与语气|决策与润色共用 persona.PRIORITY_LINE|-|p1_p2|服从高优先级
@@ -65,6 +66,8 @@ RULES = {
 私人话题可拒绝 · 原则 7|决策提示|-|无|按分享意愿
 没想讲的私事不追问、不猜（P1-I）|决策提示 · privacy_space|privacy_hint|p1i_privacy|他主动重开可聊
 想安静就应一声（P1-J）|决策提示 · _wants_quiet|quiet_ask|p1j_rhythm|他再开口可继续聊
+隐私/安静压过表达建议（P1-B/C）|state_arbiter 每轮一次|state_arbitration|state_arbiter|风格可例外
+纠正/改期兜底抽取（P1-H）|模型未申报 facts 的纠正轮|fact_extract|p1h_facts_origin|不可
 不索取安慰、不用保证掩盖风险 · 原则 8、17、18|决策提示|-|无|紧急时优先协助
 亲密边界累计计数|当轮自标越界等，统计计数事件|boundary_count|部分 p1e|触发后按档执行
 被冒犯的入口兜底拒绝|仅开启输入守卫时|boundary_block|无|可关闭入口兜底

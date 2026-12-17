@@ -305,7 +305,12 @@ class ContextBuilder:
         journal: str = "",
         style: str = "",
         current_turn_id: str | None = None,
+        state: dict | None = None,
     ) -> str:
+        # 0. 本轮有效状态（由 agent.state_arbiter 算一次；没有就按无状态）
+        _st: dict = state if isinstance(state, dict) else {}
+        _suppress_care = bool(_st.get("crisis") or _st.get("privacy") or _st.get("quiet"))
+
         # 1. 系统层
         system_block = self._system_block(tool_desc)
 
@@ -322,6 +327,7 @@ class ContextBuilder:
 {{"facts":{{"喜欢的颜色":"…","忌口":"…"}}}}（一次≤3 条，名≤8 字、值≤20 字）
 - 只记他的；你的属性、临时情绪、你猜的都不记；没有就省略
 - 他改口也照记，系统会和旧说法比对，不会直接盖掉
+- 他明说看错/说错了/改期时，也把更正后的说法写进 facts（尽量用原来的键名；键名本身错了就用对的词）
 - 梦里说的、一起编的、假设的：可以记，但键名要写清（如「梦里的狗名」）；
   别写成现实里真有一条狗、一只猫
 - 当天就过期的事（早饭、正在做什么）不用标——会被拒收
@@ -677,6 +683,8 @@ class ContextBuilder:
                 )
         except Exception:
             care_block = ""
+        if _suppress_care:
+            care_block = ""      # 危机 / 他要安静或隐私时，别给"关心他一句"的由头
 
         # 1.48b 坐久了：只给一次软提示，不弹窗、不计时给她看
         usage_block = ""
@@ -1635,6 +1643,8 @@ class ContextBuilder:
                 repeat_block = f"\n<repeat_notice>\n{_rpt}\n</repeat_notice>\n"
         except Exception:
             repeat_block = ""
+        if _st.get("crisis"):
+            repeat_block = ""    # 安全轮次别拿"今天第几次"压他
 
         # 6.7 她自己说过的一句话（不检索，按暗号筛 + 冷却轮换）
         #     为什么不检索：她那句"人家爱的从来不是某个完美的人"跟"爱是什么"在向量上并不近——
@@ -1666,6 +1676,8 @@ class ContextBuilder:
                 retrieval["heavy"] = {"id": _picked.get("id"), "code": _picked.get("code")}
         except Exception:
             heavy_block = ""
+        if _st.get("crisis") or _st.get("privacy") or _st.get("quiet"):
+            heavy_block = ""     # 他要安静/隐私或危机时，不掏她那句重的话
 
         # 最终拼装：人设 -> 事实归属 -> 已记事实 -> 日记 -> 语气卡 -> 总结 -> 长时记忆 -> 心情 -> 短期历史 -> 工具 -> 当前任务
         # 顺序很重要：**稳定的放前面，易变的放后面**。
@@ -1679,6 +1691,8 @@ class ContextBuilder:
             still_cold_block = _cm.block(owner or "local", task)
         except Exception:
             still_cold_block = ""
+        if _st.get("crisis"):
+            still_cold_block = ""    # 危机时先接住安全，余冷让位
 
         # 1.578 讲述通道：谈到来处/同一个人时，允许她讲一次那一段
         origin_story_block = ""
