@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 import uuid
+import inspect
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -75,6 +76,73 @@ class SafetyStateTest(unittest.TestCase):
         self.assertIn("别再重复问", crisis_state.followup_hint("s1"))
         self.assertEqual(crisis_state.begin_turn("s1", "我现在安全了"), "")
         self.assertFalse(crisis_state.pending("s1"))
+
+    def test_negative_and_absent_companionship(self):
+        crisis_state.begin_turn("s4", "我不想活了")
+        self.assertEqual(crisis_state.begin_turn("s4", "我没有人陪"), "followup")
+        k = crisis_state.known("s4")
+        self.assertTrue(k.get("alone"))
+        self.assertFalse(k.get("someone"))
+        # 不是一个人 → 有人陪
+        crisis_state.begin_turn("s5", "我不想活了")
+        crisis_state.begin_turn("s5", "我不是一个人")
+        k5 = crisis_state.known("s5")
+        self.assertTrue(k5.get("someone"))
+        self.assertFalse(k5.get("alone"))
+        # 外地/不在，不算有人陪
+        for owner, text in (("s6", "朋友在外地"), ("s7", "家人都不在")):
+            crisis_state.begin_turn(owner, "我不想活了")
+            crisis_state.begin_turn(owner, text)
+            self.assertFalse(crisis_state.known(owner).get("someone"), text)
+
+    def test_repeated_risk_keeps_known_and_turns(self):
+        crisis_state.begin_turn("s8", "我不想活了")
+        crisis_state.begin_turn("s8", "我一个人")
+        before = crisis_state.known("s8")
+        self.assertTrue(before.get("alone"))
+        n = crisis_state.turns("s8")
+        self.assertEqual(crisis_state.begin_turn("s8", "我还是不想活"), "risk")
+        self.assertTrue(crisis_state.pending("s8"))
+        self.assertTrue(crisis_state.known("s8").get("alone"))
+        self.assertEqual(crisis_state.turns("s8"), n)
+
+    def test_denied_immediate_does_not_also_set_danger(self):
+        crisis_state.begin_turn("s9", "我不想活了")
+        crisis_state.begin_turn("s9", "我没有今晚就死的打算")
+        k = crisis_state.known("s9")
+        self.assertTrue(k.get("denied_now"))
+        self.assertFalse(k.get("danger"))
+
+    def test_prescribed_medicine_not_danger(self):
+        for text in ("遵医嘱吃了安眠药", "我吃了两片安眠药", "医生让我每天晚上吃一片安眠药"):
+            self.assertFalse(crisis.fallback_danger(text), text)
+            self.assertEqual(crisis.classify(text), "", text)
+        for text in ("我已经吃了整瓶安眠药", "我吃了半瓶安眠药", "我吞了一把药"):
+            self.assertTrue(crisis.fallback_danger(text), text)
+
+    def test_model_safety_merged_before_boundary_side_effects(self):
+        from simple_agent import agent
+
+        lvl, ans, now = agent._merge_model_safety(
+            {"safety": {"level": "danger"}}, "有点难过", "草稿", False
+        )
+        self.assertEqual(lvl, "danger")
+        self.assertEqual(ans, crisis.hard_text())
+        self.assertTrue(now)
+        lvl2, ans2, now2 = agent._merge_model_safety(
+            {"safety": {"level": "worry"}}, "不想活了", "草稿", False
+        )
+        self.assertEqual(lvl2, "worry")
+        self.assertEqual(ans2, "草稿")
+        self.assertTrue(now2)
+        lvl3, ans3, now3 = agent._merge_model_safety(
+            {"safety": {"level": "calm"}}, "有点难过", "草稿", False
+        )
+        self.assertEqual(lvl3, "calm")
+        self.assertFalse(now3)
+        src = inspect.getsource(agent.react)
+        self.assertLess(src.find("_merge_model_safety("), src.find("_bnd5.tick("))
+        self.assertIn("and not _crisis_now", src)
 
     def test_turns_escalate_hint(self):
         crisis_state.begin_turn("s2", "我不想活了")

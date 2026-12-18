@@ -280,7 +280,7 @@ context_builder = ContextBuilder()
 
 
 def build_prompt(task, observations, history, retrieval=None, session_id=None, memory_scope=None,
-                 owner=None, current_turn_id=None, state=None):
+                 owner=None, current_turn_id=None, state=None, record=None):
     # 动态生成工具的说明，传给 context_builder
     tool_desc = "\n".join(
         f"- {name}: {info['desc']} 参数: {json.dumps(info['args'], ensure_ascii=False)}"
@@ -307,6 +307,7 @@ def build_prompt(task, observations, history, retrieval=None, session_id=None, m
         style=style_card(),
         current_turn_id=current_turn_id,
         state=state,
+        record=record,
     )
 
 
@@ -728,18 +729,60 @@ def _extract_corrected_facts(owner: str, task: str, record=None) -> tuple[dict, 
     return out, drop
 
 
+# 只表示属性/关系、不能当"同一个实体"证据的词
+_ATTR_STOP = {
+    "男孩", "女孩", "男生", "女生", "孩子", "喜欢", "颜色", "性别", "上学", "小学",
+    "中学", "大学", "年纪", "年龄", "名字", "姓名", "工作", "职业", "城市", "住在",
+    "老家", "生日", "身高", "体重", "关系", "外甥", "外甥女", "女儿", "儿子",
+    "哥哥", "姐姐", "弟弟", "妹妹", "朋友", "家人", "爸爸", "妈妈", "手机", "电话",
+    "宠物", "狗名", "猫名",
+}
+_FUNC_CHARS = set("的了是在有和与也就都还我你他她它们这那")
+
+
+def _bigrams(s: str) -> set[str]:
+    t = "".join(c for c in str(s or "") if ("\u4e00" <= c <= "\u9fff") or c.isalnum())
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
 def _same_fact(old_key: str, old_value: str, new_facts: dict, task: str) -> bool:
-    """旧键和新事实是不是同一件事（防止把不相干的旧事实删掉）。"""
-    if not new_facts:
+    """旧键和新事实是不是同一件事（同一实体 + 同一属性 + 本轮明说在纠正）。
+
+    2026-12-18 收紧：以前只要共享一个字符就返回 True —— "小明/小刚"共享"小"、
+    "小满的袜子/小满的帽子"共享"小满"，都会误删旧事实。
+    这里要求：
+      · 本轮是明确纠正（看错/说错/改期…）
+      · 纠正文里提到的实体（≥2 字且不是属性词/虚词）在旧事实与新事实里都出现
+      · 旧键与新键的属性词（去掉实体后）还有重合
+      · 新旧键同名不删（调用方还会再拦一次）
+    无法确认时返回 False → 保留旧事实。
+    """
+    if not new_facts or not _looks_like_correction(task or ""):
         return False
-    old_c = _chars(old_key) | _chars(old_value)
-    new_c: set[str] = set()
-    for k, v in new_facts.items():
-        new_c |= _chars(k) | _chars(v)
-    if old_c & new_c:
-        return True
-    t = _chars(task)
-    return bool((old_c & t) and (new_c & t))
+    if old_key in new_facts:
+        return False
+    old_text = f"{old_key} {old_value}"
+    new_all = " ".join(f"{k} {v}" for k, v in new_facts.items())
+    shared = _bigrams(old_text) & _bigrams(new_all) & _bigrams(task)
+    ents = [
+        tok for tok in shared
+        if tok not in _ATTR_STOP and not any(c in _FUNC_CHARS for c in tok)
+    ]
+    if not ents:
+        return False
+    old_rest = old_key
+    for e in ents:
+        old_rest = old_rest.replace(e, "")
+    for k in new_facts:
+        k_rest = k
+        for e in ents:
+            k_rest = k_rest.replace(e, "")
+        if len(_chars(old_rest)) and len(_chars(k_rest)):
+            if _bigrams(old_rest) & _bigrams(k_rest):
+                return True
+            if old_rest in k_rest or k_rest in old_rest:
+                return True
+    return False
 
 
 def _learn_facts(decision, owner: str | None, turn_id: str | None, record, task: str = "",
@@ -878,6 +921,29 @@ def _norm_behavior(value) -> tuple[str, bool]:
     if v in _BEHAVIORS:
         return v, True
     return "answer", not v
+
+
+def _merge_model_safety(decision, task, final_answer, crisis_now):
+    """把模型本轮补报的 safety.level 合并进本轮状态。
+
+    必须在 boundary 计数/截断等副作用之前调用（2026-12-18 复核）：
+    模型这一轮被判为 danger/worry 时，安全优先，不该再推进边界截断。
+    返回 (level, final_answer, crisis_now)。
+    """
+    import crisis as _c
+
+    try:
+        lvl = _c.resolve(decision) if isinstance(decision, dict) else ""
+    except Exception:
+        lvl = ""
+    ans = final_answer or ""
+    now = bool(crisis_now)
+    if lvl == "danger":
+        ans = _c.hard_text()
+        now = True
+    elif lvl == "worry" and not _c.confirms_safety(str(task or "")):
+        now = True
+    return lvl, ans, now
 
 
 def _normalize_decision(decision) -> tuple[str, str | None, dict, str]:
@@ -2958,6 +3024,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 owner=owner,
                 current_turn_id=turn_id,
                 state=_effective,
+                record=record,
             )
             _dump_ctx["prompt"] = prompt   # 只留最后一轮的（出口落盘时取指纹）
             step_started = time.time()
@@ -3140,9 +3207,14 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
             if kind == "final":
                 final_answer = (answer or "").strip()
+                # 先合并模型申报的 safety.level，再做 boundary 计数/截断等副作用
+                _safety_lvl, final_answer, _crisis_now = _merge_model_safety(
+                    decision, task, final_answer, _crisis_now
+                )
                 # 她自己在决策里标了 flirt → 计数；到阈值就系统级截断（换掉整段）
+                # 危机/风险（含本轮模型补报）优先：不计数、不截断
                 try:
-                    if isinstance(decision, dict) and decision.get("flirt") is True:
+                    if isinstance(decision, dict) and decision.get("flirt") is True and not _crisis_now:
                         import boundary as _bnd5
 
                         _n_flirt = int(
@@ -3275,22 +3347,24 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
 
                     _onto_need.request_story(session_id)
                     record({"event": "need_story"})
+                    record({"event": "story_requested"})
         except Exception:
             pass
 
         # 模型可以补报风险。平静的语气不能替代本人确认。
-        _lvl = _cr0.resolve(decision)
+        _lvl = locals().get("_safety_lvl") or _cr0.resolve(decision)
         if _lvl:
             record({"event": "safety_level", "level": _lvl})
         if _lvl == "danger" or (_lvl == "worry" and not _cr0.confirms_safety(task)):
             if _lvl == "danger":
                 final_answer = _cr0.hard_text()
                 record({"event": "crisis_hard", "by": "self"})
-            if not _crisis_now or _lvl == "danger":
-                try:
-                    _cs.set_pending(_crisis_key)
-                except Exception as exc:
-                    get_logger().warning("安全状态写入失败：%s", exc)
+            # set_pending 现在是合并写入（保留 known/turns）；即使本轮分支里已把
+            # _crisis_now 置真，也要确保待确认状态落库
+            try:
+                _cs.set_pending(_crisis_key)
+            except Exception as exc:
+                get_logger().warning("安全状态写入失败：%s", exc)
             _crisis_now = True
 
         # 她提到了哪件旧事 → 记一次；提满 2 次就结掉，以后不主动提

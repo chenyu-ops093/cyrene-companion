@@ -118,25 +118,60 @@ def request_story(session_id: str | None) -> None:
     _save(d)
 
 
-def story(session_id: str | None, task: str) -> str:
+def _has_content(task: str) -> bool:
+    import re as _re
+
+    return bool(_re.search(r"[\u4e00-\u9fffA-Za-z0-9]", str(task or "")))
+
+
+def story(session_id: str | None, task: str, defer: bool = False, record=None) -> str:
     """讲述通道：她主动要 → 直接给；否则命中相关话题、且这个会话还没讲过 → 给一次。
 
     注意 keys 里**故意没有「你是谁」「同一个人」「哪个才是你」**（2026-11-22 改）：
     这些是"她是不是她"的比较题，答案是一句分寸（像，但不完全相同，差别留悬念），
     不该把整段来历端上来。只有问三千万世 / 替代 / 德谬歌 / 涟漪这些真在讲来处的，才开这一段。
+
+    2026-12-18：她上一轮报过 need:story，但这一轮处于隐私/安静场景、或用户只发了一个省略号
+    → **不要消费**这个待讲述标记，也不注入；记 story_deferred，下一轮合适时再给。
+    （先区分"上下文触发"与"她自己要讲"：story_injected.by = need / context）
     """
+    import re as _re
+
     t = str(task or "")
     sid = str(session_id or "-")
     _d = _load() or {}
-    _asked = bool(_d.pop(f"{sid}:need", 0))
-    if _asked:
+    _already = bool(_d.get(sid))
+    _need = bool(_d.get(f"{sid}:need", 0))
+    _ellipsis = not _has_content(t)
+
+    def _log(ev):
+        if record:
+            try:
+                record(ev)
+            except Exception:
+                pass
+
+    if _need:
+        if _already:
+            _d.pop(f"{sid}:need", None)
+            _save(_d)
+            return ""
+        if defer or _ellipsis:
+            # 暂缓：保留 need 标记（原有分享意愿），不注入
+            _log({"event": "story_deferred", "why": "privacy" if defer else "ellipsis"})
+            return ""
+        _d.pop(f"{sid}:need", None)
         _save(_d)
+        _log({"event": "story_injected", "by": "need"})
+        return STORY
+
     keys = ("三千万世", "替代", "涟漪", "德谬歌")
-    if not (_asked or any(k in t for k in keys)):
+    if not any(k in t for k in keys):
         return ""
-    if _d.get(sid):
+    if _already:
         return ""
     # 只"给"，不"烧"：她真把这段讲出来了，由 agent 回写 mark_story()
+    _log({"event": "story_injected", "by": "context"})
     return STORY
 
 

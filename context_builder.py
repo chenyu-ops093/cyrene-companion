@@ -306,6 +306,7 @@ class ContextBuilder:
         style: str = "",
         current_turn_id: str | None = None,
         state: dict | None = None,
+        record=None,
     ) -> str:
         # 0. 本轮有效状态（由 agent.state_arbiter 算一次；没有就按无状态）
         _st: dict = state if isinstance(state, dict) else {}
@@ -1703,7 +1704,12 @@ class ContextBuilder:
         try:
             import her_ontology as _onto2
 
-            origin_story_block = _onto2.story(session_id, task or "")
+            origin_story_block = _onto2.story(
+                session_id,
+                task or "",
+                defer=bool(_st.get("privacy") or _st.get("quiet")),
+                record=record,
+            )
         except Exception:
             origin_story_block = ""
 

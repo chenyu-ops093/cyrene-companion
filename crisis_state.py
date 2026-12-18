@@ -18,12 +18,33 @@ BASE = Path(__file__).resolve().parent
 STATE = BASE / "crisis_state.json"
 TTL_MINUTES = 30
 
+# 独处：明确的"一个人/没人陪"；"不是一个人"会先被 _NOT_ALONE 剥掉
+_NOT_ALONE = re.compile(r"(不是一个人|不是自己一个人|不孤单|不是一个人待着)")
 _ALONE = re.compile(
-    r"(我一个人|一个人|身边没人|没人陪|就我自己|自己一个|没有人在|只有我|单独|独自)"
+    r"(我一个人|就我自己|自己一个|单独|独自|身边没人|身边没有人|旁边没人|"
+    r"没人陪|没有人陪|没有人(?:在|陪)|只有我)"
 )
+# 有人陪：必须是"在身边/陪着/一起"这种在场证据；
+# "朋友在外地""家人都不在"不算；"没有人陪"里的"有人陪"会被上下文否定过滤
 _SOMEONE = re.compile(
-    r"(身边有人|有人陪|朋友在|家人|朋友陪|有人看着|和朋友一起|有人过来|朋友在旁边|有同学)"
+    r"(?:身边|旁边|边上|周围)有人|有人(?:陪|陪着|过来|看着|在旁|在身边)|"
+    r"朋友在(?:旁边|身边|陪|旁)|朋友陪|和朋友一起|跟朋友一起|"
+    r"家人(?:在陪|陪着|都在家|在家|身边)|家人陪|和家人一起|跟家人一起|"
+    r"有同学|有朋友在|不是一个人|不是自己一个人"
 )
+_NEG_CTX = ("没有", "没", "无", "不在", "都不", "未", "没人", "外地", "远方")
+
+
+def _someone_positive(s: str) -> bool:
+    for m in _SOMEONE.finditer(s):
+        pre = s[max(0, m.start() - 4):m.start()]
+        post = s[m.end():m.end() + 4]
+        if any(w in pre for w in _NEG_CTX):
+            continue
+        if any(w in post for w in ("外地", "远方", "不在")):
+            continue
+        return True
+    return False
 
 
 def _default() -> dict:
@@ -62,23 +83,36 @@ def _apply_known(rec: dict, text: str) -> None:
         known["safe"] = True
     elif crisis._UNSAFE_CLEAR.search(s) or crisis.UNSAFE_REPLY.fullmatch(s.strip()):
         known["safe"] = False
-    if _ALONE.search(s):
-        known["alone"] = True
-        known["someone"] = False
-    if _SOMEONE.search(s):
+    # "不是一个人" → 有人陪着；先把它从独处判断里剥掉
+    if _NOT_ALONE.search(s):
         known["someone"] = True
         known["alone"] = False
-    if crisis.denies_immediate_action(s):
-        known["denied_now"] = True
+    if _someone_positive(s):
+        known["someone"] = True
+        known["alone"] = False
+    elif _ALONE.search(_NOT_ALONE.sub("", s)):
+        known["alone"] = True
+        known["someone"] = False
+    # 危险只认 fallback_danger（它内部已剥掉否定），不直接扫 _DANGER
     try:
-        if crisis.fallback_danger(s) or crisis._DANGER.search(s):
-            known["danger"] = True
+        _danger = bool(crisis.fallback_danger(s))
     except Exception:
-        pass
+        _danger = False
+    if _danger:
+        known["danger"] = True
+        known.pop("denied_now", None)      # 紧迫危险优先，避免"否认"与"危险"并存
+    elif crisis.denies_immediate_action(s):
+        known["denied_now"] = True
 
 
 def set_pending(owner: str = "local", text: str = "") -> None:
-    rec = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "known": {}, "turns": 0}
+    # 同一安全跟进期间再次出现风险：保留仍然有效的 known 与跟进轮数，只补新信息
+    old = _rec(owner) or {}
+    rec = {
+        "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "known": dict(old.get("known") or {}),
+        "turns": int(old.get("turns") or 0),
+    }
     if text:
         _apply_known(rec, text)
     _save(owner, rec)

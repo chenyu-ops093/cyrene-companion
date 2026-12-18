@@ -140,7 +140,7 @@ class CorrectionFallbackTest(_TempFacts):
 
         def fake(prompt, model=None):
             calls.append(prompt)
-            return {"facts": {"小满": "男孩子，上小学"}, "drop": ["外甥女"]}, None
+            return {"facts": {"小满": "男孩子，上小学", "外甥": "小满，男孩子，上小学"}, "drop": ["外甥女"]}, None
 
         with mock.patch.object(A, "_chat_json", side_effect=fake):
             A._learn_facts({}, self.owner, "t-fallback", lambda e: None, task="说错了，小满是男孩子")
@@ -165,7 +165,7 @@ class CorrectionFallbackTest(_TempFacts):
         facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
         with mock.patch.object(
             A, "_extract_corrected_facts",
-            return_value=({"小满": "男孩子，上小学"}, ["外甥女"]),
+            return_value=({"小满": "男孩子，上小学", "外甥": "小满，男孩子，上小学"}, ["外甥女"]),
         ):
             A._learn_facts(
                 {"facts": {"外甥女": "小满，男孩子，上小学"}},
@@ -229,10 +229,41 @@ class FactReplaceSafetyTest(_TempFacts):
 
     def test_successful_replacement_removes_old(self):
         facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
-        events = self._run({}, "说错了，小满是男孩子", ({"小满": "男孩子，上小学"}, ["外甥女"]))
+        events = self._run(
+            {}, "说错了，小满是男孩子",
+            ({"小满": "男孩子，上小学", "外甥": "小满，男孩子，上小学"}, ["外甥女"]),
+        )
         self.assertNotIn("外甥女", self.facts())
         self.assertIn("小满", self.facts())
         self.assertIn("fact_removed_stale", [e.get("event") for e in events])
+
+    def test_different_people_sharing_a_char_not_deleted(self):
+        facts_apply.apply(self.owner, {"小明的性别": "男孩"}, origin="user")
+        events = self._run(
+            {}, "说错了，小刚是男孩",
+            ({"小刚的性别": "男孩"}, ["小明的性别"]),
+        )
+        self.assertIn("小明的性别", self.facts())     # 共享"小"不算同一实体
+        self.assertIn("weak_link", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
+
+    def test_same_person_different_attribute_not_deleted(self):
+        facts_apply.apply(self.owner, {"小满的袜子": "蓝色"}, origin="user")
+        events = self._run(
+            {}, "看错了，小满的帽子是红色的",
+            ({"小满的帽子": "红色"}, ["小满的袜子"]),
+        )
+        self.assertIn("小满的袜子", self.facts())     # 同人不同属性 → 不删
+        self.assertIn("weak_link", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
+
+    def test_partial_write_does_not_delete_old(self):
+        facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
+        # 只写入"小满"这个实体键，没有同属性的新事实 → 不删旧键
+        events = self._run(
+            {}, "说错了，小满是男孩子",
+            ({"小满": "男孩子，上小学"}, ["外甥女"]),
+        )
+        self.assertIn("外甥女", self.facts())
+        self.assertIn("weak_link", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
 
 
 class FactOriginPerFactTest(_TempFacts):
