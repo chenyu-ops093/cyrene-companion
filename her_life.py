@@ -255,6 +255,178 @@ def render_life() -> str:
     return out
 
 
+# ---------------------------------------------------------------------------
+# P2-B 她自己的「窗台薄荷」：跨天能接续，允许没有变化，区分意向/实际/想象
+#   她自己的生活，对所有访客可见（里面不放任何用户私有信息）；
+#   只在他问起薄荷/发芽等时由 context_builder 注入，不每轮提醒。
+# ---------------------------------------------------------------------------
+PLANT_FILE = BASE / "her_plant.json"
+
+
+def _pday(day=None) -> str:
+    if day is None:
+        return date.today().isoformat()
+    if isinstance(day, str):
+        return day[:10]
+    try:
+        return day.isoformat()
+    except Exception:
+        return date.today().isoformat()
+
+
+def _plant_default() -> dict:
+    return {
+        "intent_on": "", "planted_on": "", "outcome": "",
+        "last_checked": "", "last_stage": "", "events": [], "imagined": [],
+    }
+
+
+def _plant_load() -> dict:
+    base = _plant_default()
+    try:
+        d = json_store.load(PLANT_FILE, base)
+    except Exception:
+        d = base
+    if isinstance(d, dict):
+        for k, v in d.items():
+            base[k] = v
+    if not isinstance(base.get("events"), list):
+        base["events"] = []
+    if not isinstance(base.get("imagined"), list):
+        base["imagined"] = []
+    return base
+
+
+def _plant_update(fn):
+    def _apply(d):
+        base = _plant_default()
+        if isinstance(d, dict):
+            base.update(d)
+        if not isinstance(base.get("events"), list):
+            base["events"] = []
+        if not isinstance(base.get("imagined"), list):
+            base["imagined"] = []
+        fn(base)
+        return base
+
+    try:
+        return json_store.update(PLANT_FILE, _apply, _plant_default())
+    except Exception:
+        return _plant_load()
+
+
+def plant_stage(s: dict, day: str) -> str:
+    """按种下后的天数给阶段；没种下就没有阶段。"""
+    if not s.get("planted_on"):
+        return ""
+    try:
+        age = (date.fromisoformat(day[:10]) - date.fromisoformat(str(s["planted_on"])[:10])).days
+    except Exception:
+        age = 0
+    if age <= 0:
+        return "种下了"
+    if age <= 3:
+        return "还没动静"
+    if age <= 6:
+        return "土还是原样，没有变化"
+    return "冒了一点芽" if s.get("outcome") == "sprout" else "没有发芽"
+
+
+def plant_intent(day=None, text: str = "") -> dict:
+    """只是意向：想种（还没有真的种）。"""
+    d = _pday(day)
+
+    def f(s):
+        if not s.get("intent_on"):
+            s["intent_on"] = d
+            s["events"].append(
+                {"day": d, "kind": "intent",
+                 "text": text or "想试着种一盆薄荷（还只是打算，没种下）"}
+            )
+
+    return _plant_update(f)
+
+
+def plant_plant(day=None) -> dict:
+    """实际发生：把种子种下；发芽与否在种下时确定（跨重启一致）。"""
+    d = _pday(day)
+
+    def f(s):
+        if s.get("planted_on"):
+            return
+        if not s.get("intent_on"):
+            s["intent_on"] = d
+        s["planted_on"] = d
+        import hashlib
+
+        h = hashlib.sha256(f"{d}|mint".encode("utf-8")).digest()[0]
+        s["outcome"] = "sprout" if h % 2 == 0 else "none"
+        s["events"].append(
+            {"day": d, "kind": "actual", "text": "把薄荷种子埋进了窗台上的小盆里"}
+        )
+
+    return _plant_update(f)
+
+
+def plant_check(day=None) -> dict:
+    """每天看一眼：同一天重复调用不会重复记；没有变化也会如实停在原样。"""
+    d = _pday(day)
+
+    def f(s):
+        if not s.get("planted_on") or s.get("last_checked") == d:
+            return
+        stage = plant_stage(s, d)
+        s["last_checked"] = d
+        if stage and stage != s.get("last_stage"):
+            s["last_stage"] = stage
+            s["events"].append({"day": d, "kind": "actual", "text": stage})
+
+    return _plant_update(f)
+
+
+def plant_imagine(day=None, text: str = "") -> dict:
+    """她自己在脑子里想的，不是实际发生；和实际事件分开存。"""
+    d = _pday(day)
+    t = str(text or "").strip() or "想象它冒出了两片小叶子"
+
+    def f(s):
+        s["imagined"].append({"day": d, "kind": "imagined", "text": t})
+
+    return _plant_update(f)
+
+
+def plant_state(day=None, owner: str | None = None) -> dict:
+    """她自己的薄荷状态（不分用户；里面没有用户私有信息）。"""
+    return _plant_load()
+
+
+def plant_render(day=None, owner: str | None = None) -> str:
+    """给提示词的一小段；只在被问到时由 context_builder 加进去。"""
+    s = _plant_load()
+    if not (s.get("intent_on") or s.get("planted_on") or s.get("imagined")):
+        return ""
+    d = _pday(day)
+    parts = []
+    if s.get("intent_on") and not s.get("planted_on"):
+        parts.append("想试试种一盆薄荷（还只是打算，没种下）")
+    if s.get("planted_on"):
+        line = f"{s.get('intent_on') or '某天'} 想种，{s['planted_on']} 种下了"
+        stage = plant_stage(s, d)
+        if stage:
+            line += f"；今天（{d}）{stage}"
+        parts.append(line)
+    im = [x for x in (s.get("imagined") or []) if isinstance(x, dict)]
+    if im:
+        parts.append(
+            "只是想象（不是真的发生了）：" + "；".join(str(x.get("text") or "") for x in im[-2:])
+        )
+    return (
+        "\n【人家窗台上那盆薄荷】" + "。".join(parts) + "。\n"
+        "（这是人家自己的小事，是真的发生在人家这边，不是用户的事；"
+        "他没问就别主动提；想象的必须说成想象，不能当成实际发生。）"
+    )
+
+
 if __name__ == "__main__":
     import sys
 

@@ -1309,7 +1309,8 @@ class ContextBuilder:
                           "吃的什么", "午饭", "晚饭", "早饭", "最近怎么样", "今天怎么样", "累不累",
                           "读", "书", "小说", "看什么", "札记", "笔记",
                           "天气", "外面冷", "外面热", "下雪", "下雨", "做了什么", "干嘛了", "干了什么",
-                          "你那边", "你那里", "你那儿")
+                          "你那边", "你那里", "你那儿",
+                          "薄荷", "发芽", "种下", "种子", "你种的", "种了", "盆栽", "植物")
             )
             _day = "" if (_emo_now or not _asked_her_life) else _hd.render()
             # 他问"你今天做了什么" → 只给她一件，别把一天都摆出来（否则她会列清单）
@@ -1337,6 +1338,14 @@ class ContextBuilder:
                         if _light:
                             _new_life += "\n" + _light.group(0)
                         _life = _new_life
+                # P2-B：只在问到她自己的植物/发芽时加那一小段薄荷；不每轮提
+                try:
+                    if any(w in str(task or "") for w in ("薄荷", "发芽", "种下", "种子", "种的", "种了", "盆栽", "植物")):
+                        _plant_line = _hl.plant_render()
+                        if _plant_line:
+                            _life = (_life + "\n" + _plant_line) if _life else _plant_line
+                except Exception:
+                    pass
                 if _life:
                     _day = (_day + "\n" + _life) if _day else _life
             except Exception:
