@@ -111,7 +111,8 @@ def apply(
             if origin and cur_origin.get(key) not in (None, "", _orig):
                 try:
                     _store().upsert_fact(
-                        owner, key, val_bare, source_turn=turn_id, origin=_orig
+                        owner, key, val_bare, source_turn=turn_id, origin=_orig,
+                        relation="origin_changed",
                     )
                     saved[key] = val_bare
                     cur_origin[key] = _orig
@@ -124,7 +125,8 @@ def apply(
             # 他明确重申了新说法 → 采纳，不再问
             fact_conflict.clear(owner)
             try:
-                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig):
+                if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig,
+                                        relation="updated"):
                     saved[key] = val_bare
                     cur[key] = val_bare
             except Exception:
@@ -134,7 +136,8 @@ def apply(
             if correction:
                 # 他明说了"看错了/其实是…"——这是纠正，直接换成新说法，不合并、不挂待问
                 try:
-                    if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig):
+                    if _store().upsert_fact(owner, key, val_bare, source_turn=turn_id, origin=_orig,
+                                            relation="corrected"):
                         saved[key] = val_bare
                         cur[key] = val_bare
                         corrected.append(key)
@@ -146,7 +149,8 @@ def apply(
             # 先合并记下（信息不丢、也不问），这对候选交给后台判官
             merged = fact_topic.merge(old_bare, val_bare)
             try:
-                if _store().upsert_fact(owner, key, merged, source_turn=turn_id):
+                if _store().upsert_fact(owner, key, merged, source_turn=turn_id,
+                                        relation="merged"):
                     saved[key] = merged
                     cur[key] = merged
             except Exception:

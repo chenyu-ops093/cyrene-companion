@@ -558,6 +558,58 @@ class ContextBuilder:
         except Exception:
             pass
 
+        # 1.37 事实历史：默认只用当前值；他问"之前/以前/原来"这类话时才给旧版本（P2-A）
+        fact_history_block = ""
+        try:
+            _t_hist = str(task or "")
+            _asks_past = any(
+                w in _t_hist
+                for w in ("之前", "以前", "原来", "先前", "上次", "最初", "改过", "变过")
+            )
+            if _asks_past:
+                from session_store import store as _fhist
+
+                _hist = (
+                    _fhist.list_fact_history(owner or "local", limit=60)
+                    if hasattr(_fhist, "list_fact_history")
+                    else []
+                )
+                _closed = [h for h in _hist if h.get("valid_to")]
+                if _closed:
+                    def _hgrams(s: str) -> set[str]:
+                        s = "".join(str(s or "").split())
+                        return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
+
+                    _tb = _hgrams(_t_hist)
+
+                    def _hrel(h: dict) -> int:
+                        return len(_tb & _hgrams(f"{h.get('key') or ''}{h.get('value') or ''}"))
+
+                    _closed.sort(key=lambda h: (-_hrel(h), -int(h.get("id") or 0)))
+                    _pick = [h for h in _closed if _hrel(h) > 0][:4] or _closed[:2]
+
+                    def _hlabel(h: dict) -> str:
+                        rel = str(h.get("relation") or "")
+                        note = {
+                            "corrected": "纠正", "updated": "更新", "merged": "合并",
+                            "restored": "恢复", "deleted": "已删除", "snapshot": "旧记录",
+                        }.get(rel, rel or "旧记录")
+                        return (
+                            f"- {h.get('key')}：{h.get('value')}（{note}；"
+                            f"{str(h.get('valid_from') or '')[:10]}~{str(h.get('valid_to') or '')[:10]}；"
+                            f"来源：{h.get('origin') or '未记'}）"
+                        )
+
+                    fact_history_block = (
+                        "\n<partner_fact_history>\n"
+                        "【以前的说法（已失效，只在他问「之前/以前/原来」这类话时用；"
+                        "那是过去的状态，不是现在的事实；别把旧值当现在，也别说成他一直如此）】\n"
+                        + "\n".join(_hlabel(h) for h in _pick) + "\n"
+                        "</partner_fact_history>\n"
+                    )
+        except Exception:
+            fact_history_block = ""
+
         # 1.36 他自己填的资料：称呼、生日、城市、时区、自我介绍
         # 只对主人注入；访客/群里没有"伙伴的资料"这回事。
         profile_block = ""
@@ -1825,6 +1877,7 @@ class ContextBuilder:
             f"{register_block}"
             f"{partner_recent_block}\n{profile_block}{favorites_block}\n{diary_block}\n"
             f"{summary_block}\n{rag_block}\n{journal_block}\n"
+            f"{fact_history_block}"
             f"{shared_block}\n{likes_block}\n{finds_block}\n{wants_block}{heard_block}{own_name_block}{origin_story_block}{self_reveal_block}{gift_line_block}{recall_block}"
             f"{heavy_block}"
             f"{callback_block}\n{her_day_block}{reading_now_block}{lyrics_block}"

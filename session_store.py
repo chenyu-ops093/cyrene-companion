@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS facts (
     last_mentioned  TEXT,
     origin          TEXT
 );
+CREATE TABLE IF NOT EXISTS fact_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner         TEXT NOT NULL,
+    key           TEXT NOT NULL,
+    value         TEXT NOT NULL,
+    origin        TEXT,
+    source_turn   TEXT,
+    valid_from    TEXT NOT NULL,
+    valid_to      TEXT,
+    relation      TEXT,
+    superseded_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fact_history_owner_key ON fact_history(owner, key, id);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -174,6 +187,20 @@ CREATE TABLE IF NOT EXISTS facts (
     source_turn VARCHAR(64)  NULL,
     `origin`     VARCHAR(32)  NULL,
     PRIMARY KEY (`key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS fact_history (
+    id            BIGINT       NOT NULL AUTO_INCREMENT,
+    owner         VARCHAR(128) NOT NULL,
+    `key`         VARCHAR(191) NOT NULL,
+    value         LONGTEXT     NOT NULL,
+    `origin`      VARCHAR(32)  NULL,
+    source_turn   VARCHAR(64)  NULL,
+    valid_from    VARCHAR(32)  NOT NULL,
+    valid_to      VARCHAR(32)  NULL,
+    relation      VARCHAR(32)  NULL,
+    superseded_by LONGTEXT     NULL,
+    PRIMARY KEY (id),
+    KEY idx_fact_history_owner_key (owner, `key`, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS meta (
     `key`   VARCHAR(191) NOT NULL,
@@ -519,6 +546,10 @@ class SessionStore:
             migrate = getattr(self.backend, "migrate", None)
             if migrate is not None:
                 migrate()   # 旧库补列（幂等，失败也不影响使用）
+            try:
+                self._backfill_fact_history()   # P2-A：老库当前事实补一条历史快照
+            except Exception as _exc_fh:
+                config.get_logger().warning("事实历史回填失败（忽略）：%s", _exc_fh)
             return ok
         except Exception as exc:
             self.error = str(exc)
@@ -670,15 +701,75 @@ class SessionStore:
         k = str(key or "")
         return any(w in k for w in self._DAY_SCOPED_WORDS)
 
+    @staticmethod
+    def _now_str() -> str:
+        return _now()
+
+    def _open_history_id(self, owner: str, key: str) -> int | None:
+        rows = self._rows(
+            "SELECT id FROM fact_history WHERE owner = ? AND key = ? AND valid_to IS NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (owner or "local", str(key)),
+        )
+        return int(rows[0]["id"]) if rows else None
+
+    def _close_history(self, owner: str, key: str, when: str, relation: str,
+                       superseded_by: str | None) -> None:
+        hid = self._open_history_id(owner, key)
+        if hid is None:
+            return
+        self._write(
+            "UPDATE fact_history SET valid_to = ?, relation = ?, "
+            "superseded_by = ? WHERE id = ?",
+            (when, relation, superseded_by, hid),
+        )
+
+    def _ensure_history_snapshot(self, owner: str, key: str, old_value: str,
+                                 old_origin: str, old_updated: str,
+                                 old_source_turn: str | None) -> None:
+        """当前事实如果还没有对应的未失效历史行，先补一条快照（兼容老库）。"""
+        rows = self._rows(
+            "SELECT id, value, COALESCE(origin,'') AS origin FROM fact_history "
+            "WHERE owner = ? AND key = ? AND valid_to IS NULL ORDER BY id DESC LIMIT 1",
+            (owner or "local", str(key)),
+        )
+        if rows:
+            return
+        self._write(
+            "INSERT INTO fact_history(owner, key, value, origin, source_turn, valid_from, "
+            "valid_to, relation, superseded_by) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL)",
+            (owner or "local", str(key), str(old_value), str(old_origin or ""),
+             old_source_turn, old_updated or self._now_str(), "snapshot"),
+        )
+
+    def _append_fact_history(self, owner: str, key: str, value: str, origin: str,
+                             source_turn: str | None, when: str, relation: str,
+                             old_value: str | None = None, old_origin: str = "",
+                             old_updated: str = "", old_source_turn: str | None = None) -> None:
+        if old_value is not None:
+            # 先保证旧版本有一条未失效的历史行，再把它关上
+            self._ensure_history_snapshot(
+                owner, key, str(old_value), str(old_origin or ""),
+                str(old_updated or when), old_source_turn,
+            )
+        self._close_history(owner, key, when, relation, str(value))
+        self._write(
+            "INSERT INTO fact_history(owner, key, value, origin, source_turn, valid_from, "
+            "valid_to, relation, superseded_by) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL)",
+            (owner or "local", str(key), str(value), str(origin or ""), source_turn,
+             when, relation),
+        )
+
     def upsert_fact(
         self, owner: str, key: str, value: str, source_turn: str | None = None,
-        origin: str | None = None,
+        origin: str | None = None, relation: str | None = None,
     ) -> bool:
-        """记下/更新一条关于伙伴的事实。
+        """记下/更新一条关于伙伴的事实。P2-A：值/来源变化时同步写 fact_history。
 
         当天状态类（今日节气 / 晚饭状态 / 正在做的事…）**拒绝写入** ——
         它们没有有效期，明天就会被当成今天。
         """
+        owner = owner or "local"
         key = str(key or "").strip()[:40]
         value = str(value or "").strip()[:200]
         if not key or not value:
@@ -691,18 +782,44 @@ class SessionStore:
             except Exception:
                 pass
             return False
-        return (
-            self._write(
-                "INSERT INTO facts(key, value, owner, updated_at, source_turn, origin) "
-                "VALUES(?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-                "updated_at = excluded.updated_at, "
-                "source_turn = COALESCE(excluded.source_turn, source_turn), "
-                "origin = COALESCE(excluded.origin, origin)",
-                (self._fact_key(owner, key), value, owner or "local", _now(), source_turn, origin),
-            )
-            is not None
+        full = self._fact_key(owner, key)
+        cur = self._rows(
+            "SELECT value, updated_at, source_turn, COALESCE(origin,'') AS origin "
+            "FROM facts WHERE key = ?", (full,),
         )
+        old = cur[0] if cur else None
+        old_value = str(old["value"]) if old else None
+        old_origin = str(old.get("origin") or "") if old else ""
+        now = self._now_str()
+        kind = ""
+        if old is None:
+            kind = relation or "created"
+        elif old_value != value:
+            kind = relation or "updated"
+        elif origin and str(origin) != old_origin:
+            kind = "origin_changed"
+        ok = self._write(
+            "INSERT INTO facts(key, value, owner, updated_at, source_turn, origin) "
+            "VALUES(?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+            "updated_at = excluded.updated_at, "
+            "source_turn = COALESCE(excluded.source_turn, source_turn), "
+            "origin = COALESCE(excluded.origin, origin)",
+            (full, value, owner, now, source_turn, origin),
+        )
+        if ok is None:
+            return False
+        if kind:
+            try:
+                self._append_fact_history(
+                    owner, key, value, str(origin or old_origin or ""), source_turn,
+                    now, kind, old_value=old_value, old_origin=old_origin,
+                    old_updated=str(old.get("updated_at") or now) if old else "",
+                    old_source_turn=old.get("source_turn") if old else None,
+                )
+            except Exception as exc:
+                config.get_logger().warning("写事实历史失败（忽略）：%s", exc)
+        return True
 
     def set_fact_status(self, owner: str, key: str, status: str = "settled") -> bool:
         """改一条事实的状态（open / settled）。
@@ -747,17 +864,101 @@ class SessionStore:
             )
         return out
 
-    def delete_fact(self, owner: str, key: str) -> bool:
-        return (
-            self._write(
-                "DELETE FROM facts WHERE key = ?", (self._fact_key(owner, key),)
-            )
-            is not None
+    def list_fact_history(self, owner: str, key: str | None = None,
+                          limit: int = 40, include_current: bool = True) -> list[dict]:
+        """历史版本（按时间倒序）。默认包含当前值那一条（valid_to IS NULL）。"""
+        owner = owner or "local"
+        sql = (
+            "SELECT id, owner, key, value, COALESCE(origin,'') AS origin, source_turn, "
+            "valid_from, valid_to, COALESCE(relation,'') AS relation, superseded_by "
+            "FROM fact_history WHERE owner = ?"
         )
+        params: list = [owner]
+        if key is not None:
+            sql += " AND key = ?"
+            params.append(str(key))
+        if not include_current:
+            sql += " AND valid_to IS NOT NULL"
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = self._rows(sql, tuple(params))
+        return [
+            {
+                "id": int(r["id"]), "key": r["key"], "value": r["value"],
+                "origin": str(r.get("origin") or ""), "source_turn": r.get("source_turn"),
+                "valid_from": r.get("valid_from"), "valid_to": r.get("valid_to"),
+                "relation": str(r.get("relation") or ""),
+                "superseded_by": r.get("superseded_by"),
+            }
+            for r in rows
+        ]
+
+    def restore_fact(self, owner: str, key: str, history_id: int | None = None) -> bool:
+        """把某个历史版本恢复成当前值（写一条 relation=restored 的新历史）。"""
+        owner = owner or "local"
+        hist = self.list_fact_history(owner, key=key, limit=100)
+        if not hist:
+            return False
+        row = None
+        if history_id is not None:
+            row = next((h for h in hist if h["id"] == int(history_id)), None)
+        else:
+            closed = [h for h in hist if h.get("valid_to")]
+            row = closed[0] if closed else None
+        if row is None:
+            return False
+        return self.upsert_fact(
+            owner, key, row["value"], origin=row.get("origin") or None, relation="restored",
+        )
+
+    def delete_fact(self, owner: str, key: str) -> bool:
+        owner = owner or "local"
+        key = str(key or "").strip()[:40]
+        full = self._fact_key(owner, key)
+        ok = self._write("DELETE FROM facts WHERE key = ?", (full,))
+        if ok is None:
+            return False
+        try:
+            self._close_history(owner, key, self._now_str(), "deleted", None)
+        except Exception as exc:
+            config.get_logger().warning("关闭事实历史失败（忽略）：%s", exc)
+        return True
 
     def count_facts(self, owner: str) -> int:
         rows = self._rows("SELECT COUNT(1) AS n FROM facts WHERE owner = ?", (owner or "local",))
         return int(rows[0]["n"]) if rows else 0
+
+    def _backfill_fact_history(self) -> None:
+        """老库兼容：给当前 facts 补一条未失效的历史快照（幂等）。"""
+        rows = self._rows(
+            "SELECT key, value, owner, updated_at, source_turn, COALESCE(origin,'') AS origin "
+            "FROM facts"
+        )
+        for r in rows or []:
+            owner = str(r.get("owner") or "local")
+            raw_key = str(r.get("key") or "")
+            prefix = f"{owner}::"
+            key = raw_key[len(prefix):] if raw_key.startswith(prefix) else raw_key
+            if not key:
+                continue
+            open_rows = self._rows(
+                "SELECT id, value, COALESCE(origin,'') AS origin FROM fact_history "
+                "WHERE owner = ? AND key = ? AND valid_to IS NULL ORDER BY id DESC LIMIT 1",
+                (owner, key),
+            )
+            if open_rows:
+                o = open_rows[0]
+                if str(o.get("value") or "") == str(r.get("value") or "") and \
+                        str(o.get("origin") or "") == str(r.get("origin") or ""):
+                    continue
+                when = self._now_str()
+                self._close_history(owner, key, when, "snapshot", str(r.get("value") or ""))
+            self._write(
+                "INSERT INTO fact_history(owner, key, value, origin, source_turn, valid_from, "
+                "valid_to, relation, superseded_by) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL)",
+                (owner, key, str(r.get("value") or ""), str(r.get("origin") or ""),
+                 r.get("source_turn"), str(r.get("updated_at") or self._now_str()), "snapshot"),
+            )
 
     # ---------------- 她的日记 ----------------
     def save_diary(

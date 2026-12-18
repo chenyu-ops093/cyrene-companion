@@ -69,6 +69,8 @@ RULES = {
 遵医嘱服药不当过量拦截（P0-4）|入口危险判定|-|crisis_guard|不可
 删旧事实需同实体同属性且已落库（P0-5）|事实删除前|fact_drop_skipped|p1h_facts_origin|不可
 模型 safety.level 先于 boundary 副作用（P1-6）|决策 final 分支|-|crisis_guard|不可
+事实历史随当前值/来源变化同步写入（P2-A）|facts upsert/delete|fact_history 表|p2a_fact_history|不可
+老库启动时回填事实快照（P2-A）|SessionStore.init_schema|-|p2a_fact_history|不可
 """,
 "行为": """
 事实安全优先于边界、人格与语气|决策与润色共用 persona.PRIORITY_LINE|-|p1_p2|服从高优先级
@@ -84,6 +86,7 @@ RULES = {
 关系/回访/主动消息受许可约束（P1-B）|state_arbiter permissions|state_arbitration|state_arbiter|各模块自己决定怎么做
 来历讲述在隐私/安静/省略号下暂缓（P1-7）|讲述通道 · her_ontology|story_deferred|story_defer|下一轮合适再讲
 讲述请求区分"她自己要讲"与上下文触发|讲述通道|story_requested+story_injected|story_defer|不可
+旧的写法只在问之前/以前时给（P2-A）|context_builder 事实历史块|-|p2a_fact_history|问过去时可用
 不索取安慰、不用保证掩盖风险 · 原则 8、17、18|决策提示|-|无|紧急时优先协助
 亲密边界累计计数|当轮自标越界等，统计计数事件|boundary_count|部分 p1e|触发后按档执行
 被冒犯的入口兜底拒绝|仅开启输入守卫时|boundary_block|无|可关闭入口兜底
