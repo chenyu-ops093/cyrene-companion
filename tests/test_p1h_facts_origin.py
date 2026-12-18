@@ -255,6 +255,24 @@ class FactReplaceSafetyTest(_TempFacts):
         self.assertIn("小满的袜子", self.facts())     # 同人不同属性 → 不删
         self.assertIn("weak_link", [e.get("why") for e in events if e.get("event") == "fact_drop_skipped"])
 
+    def test_cannot_pool_evidence_from_two_replacements(self):
+        facts_apply.apply(self.owner, {"小满的生日": "五月"}, origin="user")
+        self._run({}, "说错了，小满是男孩，哥哥生日是六月",
+                  ({"小满性别": "男孩", "哥哥生日": "六月"}, ["小满的生日"]))
+        self.assertIn("小满的生日", self.facts())
+
+    def test_same_attribute_for_different_objects(self):
+        facts_apply.apply(self.owner, {"小满的袜子颜色": "蓝色"}, origin="user")
+        self._run({}, "看错了，小满的帽子是红色的",
+                  ({"小满的帽子颜色": "红色"}, ["小满的袜子颜色"]))
+        self.assertIn("小满的袜子颜色", self.facts())
+
+    def test_shared_school_stage_does_not_link_relatives(self):
+        facts_apply.apply(self.owner, {"外甥女": "小梅，上小学"}, origin="user")
+        self._run({}, "说错了，小满是男孩，上小学",
+                  ({"外甥": "小满，男孩，上小学"}, ["外甥女"]))
+        self.assertIn("外甥女", self.facts())
+
     def test_partial_write_does_not_delete_old(self):
         facts_apply.apply(self.owner, {"外甥女": "小满，上小学"}, origin="user")
         # 只写入"小满"这个实体键，没有同属性的新事实 → 不删旧键

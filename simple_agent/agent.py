@@ -280,7 +280,7 @@ context_builder = ContextBuilder()
 
 
 def build_prompt(task, observations, history, retrieval=None, session_id=None, memory_scope=None,
-                 owner=None, current_turn_id=None, state=None, record=None):
+                 owner=None, current_turn_id=None, state=None, record=None, user_text=None):
     # 动态生成工具的说明，传给 context_builder
     tool_desc = "\n".join(
         f"- {name}: {info['desc']} 参数: {json.dumps(info['args'], ensure_ascii=False)}"
@@ -308,6 +308,7 @@ def build_prompt(task, observations, history, retrieval=None, session_id=None, m
         current_turn_id=current_turn_id,
         state=state,
         record=record,
+        user_text=user_text,
     )
 
 
@@ -746,42 +747,32 @@ def _bigrams(s: str) -> set[str]:
 
 
 def _same_fact(old_key: str, old_value: str, new_facts: dict, task: str) -> bool:
-    """旧键和新事实是不是同一件事（同一实体 + 同一属性 + 本轮明说在纠正）。
+    """只允许由同一条已保存事实同时证明实体和属性，无法确认时保留旧键。"""
+    if not new_facts or old_key in new_facts or not _looks_like_correction(task):
+        return False
+    old_tokens = _bigrams(old_key) | _bigrams(old_value)
+    candidates = (old_tokens & _bigrams(task)) - _ATTR_STOP
+    entities = {e for e in candidates if not _FUNC_CHARS.intersection(e)}
+    # 改称谓时保留亲属关系本身。不能因为属性里都含“颜色”就替换不同物品。
+    kinship = ({"外甥", "外甥女"}, {"侄子", "侄女"}, {"儿子", "女儿"})
+    for key, value in new_facts.items():
+        for entity in entities:
+            if entity not in key and entity not in value:
+                continue
+            old_attr = old_key.replace(entity, "").strip("的 ")
+            new_attr = key.replace(entity, "").strip("的 ")
+            if not old_attr or not new_attr:
+                continue
+            if old_attr == new_attr and entity in old_key and entity in key:
+                return True
+            if {old_attr, new_attr} in kinship:
+                # 关系键的实体通常写在值里。共同的年级、学校等不能替代姓名。
+                import re
 
-    2026-12-18 收紧：以前只要共享一个字符就返回 True —— "小明/小刚"共享"小"、
-    "小满的袜子/小满的帽子"共享"小满"，都会误删旧事实。
-    这里要求：
-      · 本轮是明确纠正（看错/说错/改期…）
-      · 纠正文里提到的实体（≥2 字且不是属性词/虚词）在旧事实与新事实里都出现
-      · 旧键与新键的属性词（去掉实体后）还有重合
-      · 新旧键同名不删（调用方还会再拦一次）
-    无法确认时返回 False → 保留旧事实。
-    """
-    if not new_facts or not _looks_like_correction(task or ""):
-        return False
-    if old_key in new_facts:
-        return False
-    old_text = f"{old_key} {old_value}"
-    new_all = " ".join(f"{k} {v}" for k, v in new_facts.items())
-    shared = _bigrams(old_text) & _bigrams(new_all) & _bigrams(task)
-    ents = [
-        tok for tok in shared
-        if tok not in _ATTR_STOP and not any(c in _FUNC_CHARS for c in tok)
-    ]
-    if not ents:
-        return False
-    old_rest = old_key
-    for e in ents:
-        old_rest = old_rest.replace(e, "")
-    for k in new_facts:
-        k_rest = k
-        for e in ents:
-            k_rest = k_rest.replace(e, "")
-        if len(_chars(old_rest)) and len(_chars(k_rest)):
-            if _bigrams(old_rest) & _bigrams(k_rest):
-                return True
-            if old_rest in k_rest or k_rest in old_rest:
-                return True
+                old_name = re.split(r"[，,、：:。\s]", old_value.strip(), 1)[0]
+                new_name = re.split(r"[，,、：:。\s]", value.strip(), 1)[0]
+                if old_name == new_name and entity in old_name and old_name in task:
+                    return True
     return False
 
 
@@ -2339,7 +2330,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
         # 每轮只算一次（不能放进 step 循环：带工具的回合会一步一格，状态就跳了）
         _turn_deco = ""
         # 在生成前判断危机和现有情绪，危机优先于表达建议。
-        _crisis_risk_hint = _cr0.RISK_HINT if _crisis_level == "risk" else ""
+        _crisis_risk_hint = _cr0.RISK_HINT + _cs.company_hint(_cs.known(_crisis_key)) if _crisis_level == "risk" else ""
         if _crisis_level == "urgent":
             _crisis_risk_hint = _cr0.URGENT_HINT
         elif _crisis_level == "followup":
@@ -3025,6 +3016,7 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                 current_turn_id=turn_id,
                 state=_effective,
                 record=record,
+                user_text=_TASK_CORE,
             )
             _dump_ctx["prompt"] = prompt   # 只留最后一轮的（出口落盘时取指纹）
             step_started = time.time()
@@ -3229,11 +3221,11 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
                             _rm1.record(owner or "local", task or "")
                         except Exception:
                             pass
-                        if _bnd5.should_cutoff(owner or "local") and not _crisis_now:
+                        if _bnd5.should_cutoff(owner or "local"):
                             final_answer = _bnd5.cutoff_line(owner or "local")
                             record({"event": "boundary_cutoff", "n": _n_flirt})
-                        elif _bnd5.should_cutoff(owner or "local"):
-                            record({"event": "boundary_cutoff_suppressed", "by": "crisis"})
+                    elif isinstance(decision, dict) and decision.get("flirt") is True and _crisis_now:
+                        record({"event": "boundary_cutoff_suppressed", "by": "crisis"})
                 except Exception:
                     pass
 
@@ -3359,12 +3351,12 @@ def react(task, history=None, max_steps=DEFAULT_MAX_STEPS, turn_id=None, session
             if _lvl == "danger":
                 final_answer = _cr0.hard_text()
                 record({"event": "crisis_hard", "by": "self"})
-            # set_pending 现在是合并写入（保留 known/turns）；即使本轮分支里已把
-            # _crisis_now 置真，也要确保待确认状态落库
-            try:
-                _cs.set_pending(_crisis_key)
-            except Exception as exc:
-                get_logger().warning("安全状态写入失败：%s", exc)
+            # 仅模型新增风险或升级时补写，普通跟进不能因反复标 worry 而无限续期。
+            if not _crisis_level or _lvl == "danger":
+                try:
+                    _cs.set_pending(_crisis_key, task)
+                except Exception as exc:
+                    get_logger().warning("安全状态写入失败：%s", exc)
             _crisis_now = True
 
         # 她提到了哪件旧事 → 记一次；提满 2 次就结掉，以后不主动提

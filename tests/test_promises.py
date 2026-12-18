@@ -1,6 +1,7 @@
 """承诺台账的回归测试：语义合并、落定后不再出现、detect 边界。"""
 
-import sqlite3
+import tempfile
+from unittest import mock
 import sys
 import unittest
 from pathlib import Path
@@ -14,16 +15,17 @@ class PromiseLedgerTest(unittest.TestCase):
     OWNER = "unittest-promises"
 
     def setUp(self):
-        con = sqlite3.connect(str(pl.DB))
-        con.execute("DELETE FROM promises WHERE owner=?", (self.OWNER,))
-        con.commit()
-        con.close()
+        tmp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(tmp.cleanup)
+        db = mock.patch.object(pl, "DB", Path(tmp.name) / "promises.db")
+        db.start()
+        self.addCleanup(db.stop)
 
-    def tearDown(self):
-        con = sqlite3.connect(str(pl.DB))
-        con.execute("DELETE FROM promises WHERE owner=?", (self.OWNER,))
-        con.commit()
-        con.close()
+    def test_story_topic_without_embedding(self):
+        with mock.patch("semantic.vec", return_value=None):
+            self.assertTrue(pl._same_promise("给你讲讲海边的事", "欠你海边的故事")[0])
+            self.assertFalse(pl._same_promise("给你讲讲海边的事", "欠你山里的故事")[0])
+            self.assertFalse(pl._same_promise("给你讲讲海边的事", "欠你海边的歌")[0])
 
     def test_merge_same_topic_different_wording(self):
         """换个说法讲同一件事，要合成一条。"""

@@ -18,33 +18,34 @@ BASE = Path(__file__).resolve().parent
 STATE = BASE / "crisis_state.json"
 TTL_MINUTES = 30
 
-# 独处：明确的"一个人/没人陪"；"不是一个人"会先被 _NOT_ALONE 剥掉
-_NOT_ALONE = re.compile(r"(不是一个人|不是自己一个人|不孤单|不是一个人待着)")
+# 只认当前实际在场。计划、愿望、远程联系不构成在场证明。
 _ALONE = re.compile(
-    r"(我一个人|就我自己|自己一个|单独|独自|身边没人|身边没有人|旁边没人|"
-    r"没人陪|没有人陪|没有人(?:在|陪)|只有我)"
+    r"^(?:就|只有|只剩)?(?:我)?(?:现在|目前)?一个人(?:啊|呢|了)?$|"
+    r"我一个人|只剩我一个人|就我自己|自己一个|身边没人|身边没有人|旁边没人|没人陪|没有人陪|只有我"
 )
-# 有人陪：必须是"在身边/陪着/一起"这种在场证据；
-# "朋友在外地""家人都不在"不算；"没有人陪"里的"有人陪"会被上下文否定过滤
 _SOMEONE = re.compile(
-    r"(?:身边|旁边|边上|周围)有人|有人(?:陪|陪着|过来|看着|在旁|在身边)|"
-    r"朋友在(?:旁边|身边|陪|旁)|朋友陪|和朋友一起|跟朋友一起|"
-    r"家人(?:在陪|陪着|都在家|在家|身边)|家人陪|和家人一起|跟家人一起|"
-    r"有同学|有朋友在|不是一个人|不是自己一个人"
+    r"不是(?:自己)?一个人(?!的事|的问题|的错)|(?:身边|旁边|边上|周围)有人|有人(?:陪|看着|在旁|在身边)|"
+    r"(?:朋友|家人|同学|室友)(?:就)?(?:在(?:我)?(?:旁边|身边|旁)|陪着我|在陪我)|"
+    r"(?:我)?(?:和|跟)(?:朋友|家人|同学|室友)(?:在)?一起"
 )
-_NEG_CTX = ("没有", "没", "无", "不在", "都不", "未", "没人", "外地", "远方")
+_NOT_PRESENT = re.compile(r"在路上|会有人|等有人|等朋友|等家人|电话|视频|网上|线上|远程|外地|还没到|等会|明天|希望|想要|要是|如果|以前|昨天")
+_LEFT = re.compile(r"(?:朋友|家人|同学|室友|他们|他|她|后来)(?:刚刚?|已经|都|刚才)?(?:走了|离开了|不在了)")
 
 
-def _someone_positive(s: str) -> bool:
-    for m in _SOMEONE.finditer(s):
-        pre = s[max(0, m.start() - 4):m.start()]
-        post = s[m.end():m.end() + 4]
-        if any(w in pre for w in _NEG_CTX):
+def _company(s: str) -> str | None:
+    """后续明确的变化覆盖前句。没有新信息时保留旧状态。"""
+    result = None
+    for clause in re.split(r"[，,。；;！!\n]|但是|不过", s):
+        clause = clause.strip()
+        if _LEFT.search(clause):
+            result = "unknown"
+        if _NOT_PRESENT.search(clause) or re.search(r"不想|不希望|[?？]|吗$|是不是|有没有|好想|希望|想有人|想找|想和|想跟", clause):
             continue
-        if any(w in post for w in ("外地", "远方", "不在")):
-            continue
-        return True
-    return False
+        if _ALONE.search(clause) and not re.search(r"不是(?:自己)?一个人", clause):
+            result = "alone"
+        elif _SOMEONE.search(clause) and not re.search(r"没人|没有|不在|没和|没跟|不跟|不和|不是和|不是跟", clause):
+            result = "someone"
+    return result
 
 
 def _default() -> dict:
@@ -83,16 +84,13 @@ def _apply_known(rec: dict, text: str) -> None:
         known["safe"] = True
     elif crisis._UNSAFE_CLEAR.search(s) or crisis.UNSAFE_REPLY.fullmatch(s.strip()):
         known["safe"] = False
-    # "不是一个人" → 有人陪着；先把它从独处判断里剥掉
-    if _NOT_ALONE.search(s):
-        known["someone"] = True
-        known["alone"] = False
-    if _someone_positive(s):
-        known["someone"] = True
-        known["alone"] = False
-    elif _ALONE.search(_NOT_ALONE.sub("", s)):
-        known["alone"] = True
-        known["someone"] = False
+    company = _company(s)
+    if company == "unknown":
+        known.pop("alone", None)
+        known.pop("someone", None)
+    elif company:
+        known["alone"] = company == "alone"
+        known["someone"] = company == "someone"
     # 危险只认 fallback_danger（它内部已剥掉否定），不直接扫 _DANGER
     try:
         _danger = bool(crisis.fallback_danger(s))
@@ -101,7 +99,7 @@ def _apply_known(rec: dict, text: str) -> None:
     if _danger:
         known["danger"] = True
         known.pop("denied_now", None)      # 紧迫危险优先，避免"否认"与"危险"并存
-    elif crisis.denies_immediate_action(s):
+    elif not known.get("danger") and crisis.denies_immediate_action(s):
         known["denied_now"] = True
 
 
@@ -114,6 +112,8 @@ def set_pending(owner: str = "local", text: str = "") -> None:
         "turns": int(old.get("turns") or 0),
     }
     if text:
+        if crisis.classify(text) == "risk" and not crisis.denies_immediate_action(text):
+            rec["known"].pop("denied_now", None)
         _apply_known(rec, text)
     _save(owner, rec)
 
@@ -137,22 +137,25 @@ def turns(owner: str = "local") -> int:
     return int(rec.get("turns") or 0)
 
 
+def company_hint(kn: dict) -> str:
+    if kn.get("someone"):
+        return "他说过身边有人，别再重复问「身边有没有人」，可以请那个人陪着。"
+    if kn.get("alone"):
+        return "他说过一个人/身边没人，鼓励他立刻联系一个信得过的人过来。"
+    return ""
+
+
 def followup_hint(owner: str = "local") -> str:
-    """按"已经知道什么/还缺什么"给这一轮的跟进方向（不是固定台词）。"""
+    """按已知情况给跟进方向，不提供固定台词。"""
     rec = _rec(owner) or {}
     kn = rec.get("known") or {}
     n = int(rec.get("turns") or 0)
-    lines = ["\n\n【安全仍待确认】先回应这句新内容或直接回答他的问题，再跟进尚未确认的安全情况。"]
-    if kn.get("someone"):
-        lines.append("他说过身边有人——别再重复问「身边有没有人」；可以请那个人过来陪着。")
-    elif kn.get("alone"):
-        lines.append("他说过一个人/身边没人——鼓励他立刻联系一个信得过的人过来。")
-    else:
-        lines.append("还在等他确认此刻是否安全 / 身边有没有人，只挑没问过的一件问。")
+    lines = ["\n\n【安全仍待确认】先回应这句新内容或直接回答他的问题，别再复述整套问题，只跟进尚未确认的一点。"]
+    lines.append(company_hint(kn) or "看上一轮已经问过什么，优先确认此刻是否安全。")
     if kn.get("denied_now"):
         lines.append("他否认了立刻行动，安全仍未确认；别把轻生说成勇气问题。")
     if n >= 2:
-        lines.append("已经跟进过几轮了：别再复述整套问题，只追问还缺的那一点；他哭或说不清时就简短陪着。")
+        lines.append("已经跟进过几轮了，他哭或说不清时就简短陪着，让他用最少的字回复。")
     lines.append("若已经伤害自己或即将行动，优先请他远离危险、立即联系当地急救或去急诊。")
     return "".join(lines)
 
@@ -161,6 +164,9 @@ def begin_turn(owner: str, text: str) -> str:
     """返回本轮安全处理级别。新风险优先，不能用模型的 calm 代替用户确认。"""
     owner = owner or "local"
     level = crisis.classify(text)
+    if level == "risk" and crisis._UNSAFE_CLEAR.search(text):
+        set_pending(owner, text)
+        return "urgent"
     if level == "risk" and crisis.denies_immediate_action(text) and pending(owner):
         # 回答了上一轮的问题，不重启整套初次询问，也不直接解除关注。
         rec = _rec(owner) or {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "known": {}}

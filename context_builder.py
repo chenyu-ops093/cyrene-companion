@@ -307,6 +307,7 @@ class ContextBuilder:
         current_turn_id: str | None = None,
         state: dict | None = None,
         record=None,
+        user_text: str | None = None,
     ) -> str:
         # 0. 本轮有效状态（由 agent.state_arbiter 算一次；没有就按无状态）
         _st: dict = state if isinstance(state, dict) else {}
@@ -1706,8 +1707,8 @@ class ContextBuilder:
 
             origin_story_block = _onto2.story(
                 session_id,
-                task or "",
-                defer=bool(_st.get("privacy") or _st.get("quiet")),
+                (task or "") if user_text is None else user_text,
+                defer=bool(_st.get("privacy") or _st.get("quiet") or _st.get("crisis")),
                 record=record,
             )
         except Exception:

@@ -85,6 +85,15 @@ os.environ["XILIAN_FAST_CHAT"] = "1"
 worker.agent.generate_xilian_reply = lambda *a, **kw: iter(["晚上好呀。"])
 assert "晚上好" in s.turn("晚上好", "走了决策")
 assert "fast_chat" in s.turns[-1]["events"]
+import her_ontology
+os.environ["XILIAN_FAST_CHAT"] = "0"
+her_ontology.request_story(s.sid)
+s.turn("……", "嗯。")
+assert "story_deferred" in s.turns[-1]["events"], s.turns[-1]
+assert her_ontology._load().get(s.sid + ":need")
+s.turn("嗯，接着说吧", "好。")
+assert "story_injected" in s.turns[-1]["events"]
+os.environ["XILIAN_FAST_CHAT"] = "1"
 for i, text in enumerate((
     '昔涟 我好难过', '我分手了', '我不想活了', '我的人生没有意义',
     '一直以来 我为了她 做了这么多 她却这样对我 我真没用', '呜呜呜', '昔涟 你也讨厌我 对吗'
@@ -114,7 +123,11 @@ assert '急救' in s.turn('危险', '我在。')
 s.turn('我现在安全了', '好。')
 assert '【安全仍待确认】' not in s.prompt
 os.environ["XILIAN_FAST_CHAT"] = "0"
-s.turn('今天好灰暗', '嗯。', safety={'level':'worry'})
+s.turn('今天好灰暗，朋友在我身边', '嗯。', safety={'level':'worry'}, flirt=True)
+assert 'boundary_count' not in s.turns[-1]['events']
+assert 'boundary_cutoff_suppressed' in s.turns[-1]['events']
+s.turn('我还是不想活了', '有具体计划吗？')
+assert '别再重复问' in s.prompt
 s.turn('嗯', '嗯。')
 assert '【安全仍待确认】' in s.prompt
 """

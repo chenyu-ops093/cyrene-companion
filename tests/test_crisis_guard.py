@@ -95,6 +95,29 @@ class SafetyStateTest(unittest.TestCase):
             crisis_state.begin_turn(owner, text)
             self.assertFalse(crisis_state.known(owner).get("someone"), text)
 
+    def test_company_must_be_present(self):
+        for msg in ("朋友在路上", "有朋友在路上", "我希望有人陪", "有同学在外地",
+                    "朋友在电话里陪我", "明天和朋友一起", "我没和朋友一起", "我也想有人陪", "这不是一个人的错"):
+            with self.subTest(msg=msg):
+                rec = {}
+                crisis_state._apply_known(rec, msg)
+                self.assertFalse(rec["known"].get("someone"))
+        rec = {}
+        for msg in ("一个人", "家人都在家，我一个人在外面"):
+            crisis_state._apply_known(rec, msg)
+            self.assertTrue(rec["known"].get("alone"))
+        crisis_state._apply_known(rec, "朋友在我身边")
+        self.assertTrue(rec["known"]["someone"])
+        crisis_state._apply_known(rec, "朋友刚走了")
+        self.assertFalse(rec["known"].get("someone"))
+
+    def test_new_risk_invalidates_old_denial(self):
+        crisis_state.begin_turn("again", "我不想活了")
+        crisis_state.begin_turn("again", "我没有今晚就死的打算")
+        self.assertTrue(crisis_state.known("again").get("denied_now"))
+        self.assertEqual(crisis_state.begin_turn("again", "我现在不安全，我不想活了"), "urgent")
+        self.assertFalse(crisis_state.known("again").get("denied_now"))
+
     def test_repeated_risk_keeps_known_and_turns(self):
         crisis_state.begin_turn("s8", "我不想活了")
         crisis_state.begin_turn("s8", "我一个人")

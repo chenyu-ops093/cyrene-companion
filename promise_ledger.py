@@ -127,6 +127,11 @@ def _same_promise(text_a: str, text_b: str) -> tuple[bool, float]:
     import semantic
 
     ca, cb = topic_core(text_a), topic_core(text_b)
+    # 无向量时也能认出同一件讲述约定。只比较完整主题，不降低其他承诺的匹配阈值。
+    a = re.fullmatch(r"(.{2,})的(?:故事|事)", ca)
+    b = re.fullmatch(r"(.{2,})的(?:故事|事)", cb)
+    if a and b and a[1] == b[1]:
+        return True, 1.0
     s = semantic.cosine(semantic.vec(ca), semantic.vec(cb))
     if s >= 0.75:
         return True, s

@@ -1,6 +1,7 @@
 """记忆候选的回归测试：推断来源不许自带高可信、待审不会被当成记忆。"""
 
-import sqlite3
+import tempfile
+from unittest import mock
 import sys
 import unittest
 from pathlib import Path
@@ -14,16 +15,12 @@ class MemoryCandidateTest(unittest.TestCase):
     OWNER = "unittest-cand"
 
     def setUp(self):
-        con = sqlite3.connect(str(mc.DB))
-        con.execute("DELETE FROM memory_candidates WHERE owner=?", (self.OWNER,))
-        con.commit()
-        con.close()
-
-    def tearDown(self):
-        con = sqlite3.connect(str(mc.DB))
-        con.execute("DELETE FROM memory_candidates WHERE owner=?", (self.OWNER,))
-        con.commit()
-        con.close()
+        # 使用独立新库，让被测接口自行建表，也不会清理正式库中的记录。
+        tmp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(tmp.cleanup)
+        db = mock.patch.object(mc, "DB", Path(tmp.name) / "candidates.db")
+        db.start()
+        self.addCleanup(db.stop)
 
     def test_inferred_confidence_is_clamped(self):
         """模型说 1.0，但来源是推断 → 落到 0.6，进不了正式记忆。"""
